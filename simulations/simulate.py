@@ -114,8 +114,6 @@ def estimate_area(eps, alpha, ps, Ns, rng):
     while violation_prob > alpha or np.isnan(violation_prob):
         # Use posterior distribution means for the target sampling ratio.
         target_ratio = Ns[1] / Ns[2] * (p_means[1] * (1 - p_means[1]) / p_means[2] / (1 - p_means[2]))**.5
-        Ndot1_tilde = Ns[1]*(1 - p_means[1]) + Ns[2]*p_means[2] # means-based estimate
-        target_ratio = Ndot1_tilde / (sum(Ns.values()) - Ndot1_tilde) * (p_means[1] * (1 - p_means[1]) / p_means[2] / (1 - p_means[2]))**.5
 
         # Choose the class to sample from.
         i = 1 if ns[1] / ns[2] < target_ratio else 2
