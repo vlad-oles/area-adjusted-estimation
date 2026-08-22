@@ -1,5 +1,4 @@
 import numpy as np
-import mpmath as mp
 import scipy
 from scipy.optimize import root_scalar
 import pandas as pd
@@ -38,9 +37,9 @@ def beta_pdf_cached(a, b):
 
 def Ndot1_cdf(u, as_, bs, Ns): # find Pr[Ndot1 < u] assuming p1 ~ Beta(a1, b1), p2 ~ Beta(a2, b2)
     if u <= 0:
-        return mp.mpf('0')
+        return 0.
     elif u >= Ns[1] + Ns[2]:
-        return mp.mpf('1')
+        return 1.
 
     pdf_p1 = beta_pdf_cached(as_[1], bs[1])
     cdf_p2 = beta_cdf_cached(as_[2], bs[2])
@@ -55,7 +54,8 @@ def Ndot1_cdf(u, as_, bs, Ns): # find Pr[Ndot1 < u] assuming p1 ~ Beta(a1, b1), 
         return pdf_p1(p1) * cdf_p2(p2_thresh)
     
     # integrate once over p1 in [0,1]
-    return mp.quad(integrand, [0, 1])
+    cdf, _ = scipy.integrate.quad(integrand, 0, 1)
+    return cdf
 
 def Ndot1_quantile(q, as_, bs, Ns):
     # q in (0,1)
