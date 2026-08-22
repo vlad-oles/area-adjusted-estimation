@@ -90,8 +90,8 @@ def Ndot1_quantile(q, a1, b1, a2, b2, N1, N2):
     
 def credible_interval(x1, n1, x2, n2, N1, N2, alpha):
     """Return the equal-tail (1-alpha) credible interval for N_{•1}."""
-    a1, b1 = x1 + 1, n1 - x1 + 1
-    a2, b2 = x2 + 1, n2 - x2 + 1
+    a1, b1 = x1 + .5, n1 - x1 + .5
+    a2, b2 = x2 + .5, n2 - x2 + .5
 
     Ndot1_L = Ndot1_quantile(alpha/2, a1, b1, a2, b2, N1, N2)
     Ndot1_U = Ndot1_quantile(1 - alpha/2, a1, b1, a2, b2, N1, N2)
@@ -117,15 +117,13 @@ def point_estimate(x1, n1, x2, n2, N1, N2):
 def optimal_lambda(x1, n1, x2, n2, N1, N2):
     """
     Compute λ_opt using posterior means p̃1, p̃2.
-    λ_opt = (Ñ_{•1} * sqrt(p̃1*(1-p̃1))) / ((N - Ñ_{•1}) * sqrt(p̃2*(1-p̃2)))
+    λ_opt = (N1 * sqrt(p̃1*(1-p̃1))) / (N2 * sqrt(p̃2*(1-p̃2)))
     """
-    N = N1 + N2
-    p1_tilde = (x1 + 1) / (n1 + 2)
-    p2_tilde = (x2 + 1) / (n2 + 2)
-    Ndot1_tilde = (1 - p1_tilde) * N1 + p2_tilde * N2
+    p1_tilde = (x1 + .5) / (n1 + 1)
+    p2_tilde = (x2 + .5) / (n2 + 1)
 
-    num = Ndot1_tilde * (p1_tilde * (1 - p1_tilde))**.5
-    den = (N - Ndot1_tilde) * (p2_tilde * (1 - p2_tilde))**.5
+    num = N1 * (p1_tilde * (1 - p1_tilde))**.5
+    den = N2 * (p2_tilde * (1 - p2_tilde))**.5
 
     return num / den if den > 0 else 1.
 
