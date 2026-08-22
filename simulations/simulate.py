@@ -73,9 +73,9 @@ def sample_and_update(ps, Ns, eps, alpha, i, xs, ns, as_, bs, p_means, iter_data
     except ZeroDivisionError:
         sampling_ratio = float('nan')
 
-    # Update the posterior (from the inductive formula starting with a = b = 1).
-    as_[i] = xs[i] + 1
-    bs[i] = ns[i] - xs[i] + 1
+    # Update the posterior from Jeffreys prior Beta(0.5, 0.5).
+    as_[i] = xs[i] + .5
+    bs[i] = ns[i] - xs[i] + .5
     
     # Update the estimates and relative error bound violation probability.
     p_means[i] = as_[i] / (as_[i] + bs[i]) # mean of Beta(a, b)
@@ -100,9 +100,9 @@ def estimate_area(eps, alpha, ps, Ns, rng):
     # Initialize.
     xs = {1: 0, 2: 0}
     ns = {1: 0, 2: 0}
-    as_ = {1: .5, 2: .5} # Jeffry priors Beta(1, 1)
-    bs = {1: .5, 2: .5} # Uniform priors Beta(1, 1)
-    p_means = {1: float('nan'), 2: float('nan')}
+    # Jeffreys priors Beta(0.5, 0.5) for both p1 and p2.
+    as_ = {1: .5, 2: .5}
+    bs = {1: .5, 2: .5}
     p_means = {1: .5, 2: .5}
     iter_data = []
 
