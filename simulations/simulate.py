@@ -136,12 +136,34 @@ params = json.load(open(params_path))
 # Read map parameters.
 eps = params['eps']
 alpha = params['alpha']
-ps = {1: params['p1'], 2: params['p2']} # misclassification rates
-Ns = {1: params['N1dot']*params['px_per_km2'], 2: params['N2dot']*params['px_per_km2']} # mapped areas (pixels)
+configurations = [(
+    {1: params['p1'], 2: params['p2']}, # misclassification rates
+    {1: params['N1dot']*params['px_per_km2'], 2: params['N2dot']*params['px_per_km2']}, # mapped areas (pixels)
+    None,
+    None,
+)]
 
-# Ensure data dir exists.
-sim_dir = os.path.join(root_dir, f'eps={eps},alpha={alpha},p1={ps[1]:.4f},p2={ps[2]:.4f},N1={Ns[1]:.0f},N2={Ns[2]:.0f}')
-os.makedirs(sim_dir, exist_ok=True)
+grid_path = os.path.join(root_dir, 'map_params_grid.json')
+if os.path.isfile(grid_path):
+    grid = json.load(open(grid_path))
+    N = round(sum(configurations[0][1].values()))
+    for q in grid['q']:
+        if not 0 < q < 1:
+            raise ValueError(f'q must be between 0 and 1, got {q}')
+        N1 = round(q*N)
+        N2 = N - N1
+        if N1 == 0 or N2 == 0:
+            raise ValueError(f'q={q} produces an empty mapped class')
+        for r in grid['r']:
+            p2 = r*N1/N2
+            if not 0 <= p2 <= 1:
+                raise ValueError(f'q={q}, r={r} produces invalid p2={p2}')
+            configurations.append((
+                {1: params['p1'], 2: p2},
+                {1: N1, 2: N2},
+                q,
+                r,
+            ))
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
@@ -152,17 +174,24 @@ if rank == 0:
     print(f'{time.ctime()} {size=}')
 
 n_simulations = 10000
-for replication in range(n_simulations):
-    if replication % size == rank:
-        print(f'{time.ctime()} {rank=} starting {replication=}')
-        _, iter_data = estimate_area(eps, alpha, ps, Ns, rng)
+for ps, Ns, q, r in configurations:
+    # Ensure data dir exists.
+    sim_dir = os.path.join(root_dir, f'eps={eps},alpha={alpha},p1={ps[1]:.4f},p2={ps[2]:.4f},N1={Ns[1]:.0f},N2={Ns[2]:.0f}')
+    if q is not None:
+        sim_dir += f',q={q!r},r={r!r}'
+    os.makedirs(sim_dir, exist_ok=True)
 
-        # Store experiment data.
-        sim_path = os.path.join(sim_dir, f'replication_{replication}.csv')
-        df = pd.DataFrame(
-            data=iter_data,
-            columns=[RATIO_COL, P1_HAT_COL, P2_HAT_COL, AREA_COL])
-        df.to_csv(sim_path, index=False)
+    for replication in range(n_simulations):
+        if replication % size == rank:
+            print(f'{time.ctime()} {rank=} starting {replication=}')
+            _, iter_data = estimate_area(eps, alpha, ps, Ns, rng)
 
-        print(f'{time.ctime()} {rank=} finished {replication=}')
+            # Store experiment data.
+            sim_path = os.path.join(sim_dir, f'replication_{replication}.csv')
+            df = pd.DataFrame(
+                data=iter_data,
+                columns=[RATIO_COL, P1_HAT_COL, P2_HAT_COL, AREA_COL])
+            df.to_csv(sim_path, index=False)
+
+            print(f'{time.ctime()} {rank=} finished {replication=}')
 
