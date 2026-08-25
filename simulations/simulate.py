@@ -5,7 +5,11 @@ import pandas as pd
 import os
 import json
 import time
+import sys
 from mpi4py import MPI
+
+
+_integration_diagnostic_reported = False
 
 
 def sample(x, n, p, rng):
@@ -36,6 +40,8 @@ def beta_pdf_cached(a, b):
     return pdf
 
 def Ndot1_cdf(u, as_, bs, Ns): # find Pr[Ndot1 < u] assuming p1 ~ Beta(a1, b1), p2 ~ Beta(a2, b2)
+    global _integration_diagnostic_reported
+
     if u <= 0:
         return 0.
     elif u >= Ns[1] + Ns[2]:
@@ -53,8 +59,52 @@ def Ndot1_cdf(u, as_, bs, Ns): # find Pr[Ndot1 < u] assuming p1 ~ Beta(a1, b1), 
 
         return pdf_p1(p1) * cdf_p2(p2_thresh)
     
-    # integrate once over p1 in [0,1]
-    cdf, _ = scipy.integrate.quad(integrand, 0, 1)
+    # Integrate once over p1 in [0,1]. full_output preserves the calculation
+    # while exposing QUADPACK's status instead of emitting an uninformative
+    # warning without the simulation/posterior context.
+    result = scipy.integrate.quad(integrand, 0, 1, full_output=1)
+    cdf, error, info = result[:3]
+    if (len(result) > 3 or not np.isfinite(cdf) or not np.isfinite(error)
+            ) and not _integration_diagnostic_reported:
+        _integration_diagnostic_reported = True
+        a1, b1 = as_[1], bs[1]
+        beta1 = scipy.special.beta(a1, b1)
+        with np.errstate(all='ignore'):
+            pdf_norm = np.inf if beta1 == 0 else 1/beta1
+        probe_points = (a1/(a1 + b1), .5)
+        probes = {}
+        with np.errstate(all='ignore'):
+            for p1 in probe_points:
+                try:
+                    probes[float(p1)] = float(integrand(p1))
+                except Exception as exc:
+                    probes[float(p1)] = f'{type(exc).__name__}: {exc}'
+        diagnostic = {
+            'rank': globals().get('rank'),
+            'replication': globals().get('replication'),
+            'q': globals().get('q'),
+            'r': globals().get('r'),
+            'ps': globals().get('ps'),
+            'u': u,
+            'as': as_,
+            'bs': bs,
+            'Ns': Ns,
+            'n1': a1 + b1 - 1,
+            'x1': a1 - .5,
+            'n2': as_[2] + bs[2] - 1,
+            'x2': as_[2] - .5,
+            'p1_beta': beta1,
+            'p1_betaln': scipy.special.betaln(a1, b1),
+            'p1_pdf_norm_finite': bool(np.isfinite(pdf_norm)),
+            'integrand_probes': probes,
+            'quad_value': cdf,
+            'quad_error': error,
+            'quad_neval': info.get('neval'),
+            'quad_subintervals': info.get('last'),
+            'quad_message': result[3] if len(result) > 3 else None,
+            'scipy_version': scipy.__version__,
+        }
+        print(f'INTEGRATION_DIAGNOSTIC {diagnostic!r}', file=sys.stderr, flush=True)
     return cdf
 
 def Ndot1_quantile(q, as_, bs, Ns):
