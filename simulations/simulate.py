@@ -245,3 +245,8 @@ for ps, Ns, q, r in configurations:
 
             print(f'{time.ctime()} {rank=} finished {replication=}')
 
+# Ensure every rank finishes writing before any rank enters MPI_Finalize.
+sys.stdout.flush()
+sys.stderr.flush()
+comm.Barrier()
+
