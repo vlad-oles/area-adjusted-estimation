@@ -229,15 +229,21 @@ for ps, Ns, q, r in configurations:
     sim_dir = os.path.join(root_dir, f'eps={eps},alpha={alpha},p1={ps[1]:.4f},p2={ps[2]:.4f},N1={Ns[1]:.0f},N2={Ns[2]:.0f}')
     if q is not None:
         sim_dir += f',q={q!r},r={r!r}'
+    archive = f'{os.path.basename(sim_dir)}.tar.gz'
+    if os.path.isfile(f'{sim_dir}.tar.gz') or os.path.isfile(os.path.join(root_dir, 'grid', archive)):
+        continue
     os.makedirs(sim_dir, exist_ok=True)
 
     for replication in range(n_simulations):
         if replication % size == rank:
+            sim_path = os.path.join(sim_dir, f'replication_{replication}.csv')
+            if os.path.isfile(sim_path):
+                continue
+
             print(f'{time.ctime()} {rank=} starting {replication=}')
             _, iter_data = estimate_area(eps, alpha, ps, Ns, rng)
 
             # Store experiment data.
-            sim_path = os.path.join(sim_dir, f'replication_{replication}.csv')
             df = pd.DataFrame(
                 data=iter_data,
                 columns=[RATIO_COL, P1_HAT_COL, P2_HAT_COL, AREA_COL])
