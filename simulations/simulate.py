@@ -5,7 +5,11 @@ import pandas as pd
 import os
 import json
 import time
+import sys
 from mpi4py import MPI
+
+
+_integration_diagnostic_reported = False
 
 
 def sample(x, n, p, rng):
@@ -36,6 +40,8 @@ def beta_pdf_cached(a, b):
     return pdf
 
 def Ndot1_cdf(u, as_, bs, Ns): # find Pr[Ndot1 < u] assuming p1 ~ Beta(a1, b1), p2 ~ Beta(a2, b2)
+    global _integration_diagnostic_reported
+
     if u <= 0:
         return 0.
     elif u >= Ns[1] + Ns[2]:
@@ -53,8 +59,52 @@ def Ndot1_cdf(u, as_, bs, Ns): # find Pr[Ndot1 < u] assuming p1 ~ Beta(a1, b1), 
 
         return pdf_p1(p1) * cdf_p2(p2_thresh)
     
-    # integrate once over p1 in [0,1]
-    cdf, _ = scipy.integrate.quad(integrand, 0, 1)
+    # Integrate once over p1 in [0,1]. full_output preserves the calculation
+    # while exposing QUADPACK's status instead of emitting an uninformative
+    # warning without the simulation/posterior context.
+    result = scipy.integrate.quad(integrand, 0, 1, full_output=1)
+    cdf, error, info = result[:3]
+    if (len(result) > 3 or not np.isfinite(cdf) or not np.isfinite(error)
+            ) and not _integration_diagnostic_reported:
+        _integration_diagnostic_reported = True
+        a1, b1 = as_[1], bs[1]
+        beta1 = scipy.special.beta(a1, b1)
+        with np.errstate(all='ignore'):
+            pdf_norm = np.inf if beta1 == 0 else 1/beta1
+        probe_points = (a1/(a1 + b1), .5)
+        probes = {}
+        with np.errstate(all='ignore'):
+            for p1 in probe_points:
+                try:
+                    probes[float(p1)] = float(integrand(p1))
+                except Exception as exc:
+                    probes[float(p1)] = f'{type(exc).__name__}: {exc}'
+        diagnostic = {
+            'rank': globals().get('rank'),
+            'replication': globals().get('replication'),
+            'q': globals().get('q'),
+            'r': globals().get('r'),
+            'ps': globals().get('ps'),
+            'u': u,
+            'as': as_,
+            'bs': bs,
+            'Ns': Ns,
+            'n1': a1 + b1 - 1,
+            'x1': a1 - .5,
+            'n2': as_[2] + bs[2] - 1,
+            'x2': as_[2] - .5,
+            'p1_beta': beta1,
+            'p1_betaln': scipy.special.betaln(a1, b1),
+            'p1_pdf_norm_finite': bool(np.isfinite(pdf_norm)),
+            'integrand_probes': probes,
+            'quad_value': cdf,
+            'quad_error': error,
+            'quad_neval': info.get('neval'),
+            'quad_subintervals': info.get('last'),
+            'quad_message': result[3] if len(result) > 3 else None,
+            'scipy_version': scipy.__version__,
+        }
+        print(f'INTEGRATION_DIAGNOSTIC {diagnostic!r}', file=sys.stderr, flush=True)
     return cdf
 
 def Ndot1_quantile(q, as_, bs, Ns):
@@ -123,6 +173,14 @@ def estimate_area(eps, alpha, ps, Ns, rng):
 
     return Ndot1_hat, iter_data
 
+def replication_rng(ps, Ns, replication):
+    # A separate stream for each physical scenario and replication keeps
+    # resumed runs independent of skipped files, grid order, and MPI size.
+    parameters = np.asarray([ps[1], ps[2], Ns[1], Ns[2]], dtype=np.float64)
+    seed = [replication, *(int(bits) for bits in parameters.view(np.uint64))]
+    return np.random.default_rng(seed)
+
+
 # =============================================== DO WORK
 RATIO_COL = 'sampling_ratio'
 P1_HAT_COL = 'p1_hat'
@@ -147,15 +205,16 @@ grid_path = os.path.join(root_dir, 'map_params_grid.json')
 if os.path.isfile(grid_path):
     grid = json.load(open(grid_path))
     N = round(sum(configurations[0][1].values()))
-    for q in grid['q']:
-        if not 0 < q < 1:
-            raise ValueError(f'q must be between 0 and 1, got {q}')
-        N1 = round(q*N)
+    # r = N1/N is mapped rare-class prevalence; q = p2*N2/N1.
+    for r in grid['r']:
+        if not 0 < r < 1:
+            raise ValueError(f'r must be between 0 and 1, got {r}')
+        N1 = round(r*N)
         N2 = N - N1
         if N1 == 0 or N2 == 0:
-            raise ValueError(f'q={q} produces an empty mapped class')
-        for r in grid['r']:
-            p2 = r*N1/N2
+            raise ValueError(f'r={r} produces an empty mapped class')
+        for q in grid['q']:
+            p2 = q*N1/N2
             if not 0 <= p2 <= 1:
                 raise ValueError(f'q={q}, r={r} produces invalid p2={p2}')
             configurations.append((
@@ -168,7 +227,6 @@ if os.path.isfile(grid_path):
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 size = comm.Get_size()
-rng = np.random.default_rng(seed=rank)
 
 if rank == 0:
     print(f'{time.ctime()} {size=}')
@@ -179,19 +237,45 @@ for ps, Ns, q, r in configurations:
     sim_dir = os.path.join(root_dir, f'eps={eps},alpha={alpha},p1={ps[1]:.4f},p2={ps[2]:.4f},N1={Ns[1]:.0f},N2={Ns[2]:.0f}')
     if q is not None:
         sim_dir += f',q={q!r},r={r!r}'
+    # Reuse results saved before q and r were renamed. Keep a resumed
+    # scenario in one directory so plotting can read its complete history.
+    basenames = [os.path.basename(sim_dir)]
+    if q is not None:
+        stem = basenames[0].rsplit(',q=', 1)[0]
+        basenames.append(f'{stem},q={r!r},r={q!r}')
+    source_dirs = [
+        os.path.join(directory, basename)
+        for basename in basenames
+        for directory in [os.path.join(root_dir, 'grid'), root_dir]
+    ]
+    if any(os.path.isfile(f'{directory}.tar.gz') for directory in source_dirs):
+        continue
+    sim_dir = next((directory for directory in source_dirs if os.path.isdir(directory)), sim_dir)
     os.makedirs(sim_dir, exist_ok=True)
 
     for replication in range(n_simulations):
         if replication % size == rank:
+            sim_path = os.path.join(sim_dir, f'replication_{replication}.csv')
+            if os.path.isfile(sim_path):
+                continue
+
             print(f'{time.ctime()} {rank=} starting {replication=}')
+            rng = replication_rng(ps, Ns, replication)
             _, iter_data = estimate_area(eps, alpha, ps, Ns, rng)
 
             # Store experiment data.
-            sim_path = os.path.join(sim_dir, f'replication_{replication}.csv')
             df = pd.DataFrame(
                 data=iter_data,
                 columns=[RATIO_COL, P1_HAT_COL, P2_HAT_COL, AREA_COL])
-            df.to_csv(sim_path, index=False)
+            # Only a fully written file counts as a completed replication.
+            partial_path = f'{sim_path}.partial'
+            df.to_csv(partial_path, index=False)
+            os.replace(partial_path, sim_path)
 
             print(f'{time.ctime()} {rank=} finished {replication=}')
+
+# Ensure every rank finishes writing before any rank enters MPI_Finalize.
+sys.stdout.flush()
+sys.stderr.flush()
+comm.Barrier()
 
