@@ -500,8 +500,8 @@ class GridPlottingArchiveTests(unittest.TestCase):
                 original_q=original_q,
             )
             figure.canvas.draw()
-            self.assertIn(r"\mathbf{q=", axes[0].get_title())
-            self.assertIn(r"\mathbf{r=", axes[0].get_ylabel())
+            self.assertIn(r"\mathbf{r=", axes[0].get_title())
+            self.assertIn(r"\mathbf{q=", axes[0].get_ylabel())
             self.assertNotIn(r"\mathbf", axes[1].get_title())
             self.assertNotIn(r"\mathbf", axes[1].get_ylabel())
         finally:
@@ -651,6 +651,10 @@ class GridPlottingArchiveTests(unittest.TestCase):
         )
         try:
             short_axis, long_axis = figure.axes[:2]
+            self.assertEqual(short_axis.get_title(), r"$r=10\%$")
+            self.assertEqual(long_axis.get_title(), "")
+            self.assertEqual(short_axis.get_ylabel(), "$q=10\\%$\nrelative error")
+            self.assertEqual(long_axis.get_ylabel(), "$q=20\\%$\nrelative error")
             np.testing.assert_allclose(short_axis.get_xlim(), (1.0, 0.0))
             np.testing.assert_allclose(long_axis.get_xlim(), (4.0, 0.0))
             self.assertFalse(
@@ -685,7 +689,7 @@ class GridPlottingArchiveTests(unittest.TestCase):
             )
             for axis in (short_axis, long_axis):
                 panel_text = [text.get_text() for text in axis.texts]
-                self.assertIn("median n = 11", panel_text)
+                self.assertNotIn("median n = 11", panel_text)
                 self.assertFalse(
                     any(
                         "history=" in text or "m=" in text

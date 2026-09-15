@@ -814,10 +814,10 @@ def _mark_panel(
     original_q=None,
 ):
     if row == 0:
-        ax.set_title(_facet_parameter_label("q", q, original_q))
+        ax.set_title(_facet_parameter_label("r", r, original_r))
     if col == 0:
         ax.set_ylabel(
-            _facet_parameter_label("r", r, original_r) + f"\n{y_label}"
+            _facet_parameter_label("q", q, original_q) + f"\n{y_label}"
         )
     if show_count:
         ax.text(
@@ -883,7 +883,7 @@ def plot_relative_error_grid(
     max_iterations_before_stop=None,
     show_progress=False,
 ):
-    """Plot 3: relative-error percentile bands in r-by-q facets."""
+    """Plot 3: relative-error percentile bands in q-by-r facets."""
     if max_iterations_before_stop is not None:
         try:
             max_iterations_before_stop = operator.index(
@@ -920,15 +920,15 @@ def plot_relative_error_grid(
     )
 
     fig, axes = plt.subplots(
-        len(r_values),
         len(q_values),
-        figsize=(18, 11),
+        len(r_values),
+        figsize=(13, 14),
         sharex=False,
         sharey=True,
         squeeze=False,
     )
-    for row, r in enumerate(r_values):
-        for col, q in enumerate(q_values):
+    for row, q in enumerate(q_values):
+        for col, r in enumerate(r_values):
             ax = axes[row, col]
             result = results[(float(r), float(q))]
             curve = result["q95_relative_error"]
@@ -1011,24 +1011,14 @@ def plot_relative_error_grid(
                 original_r=original_r,
                 original_q=original_q,
             )
-            if curve.size and len(result["n"]):
-                ax.text(
-                    0.03,
-                    0.95,
-                    f"median n = {_formatted_median_n(result['n'])}",
-                    transform=ax.transAxes,
-                    ha="left",
-                    va="top",
-                    fontsize=6.5,
-                )
-            if row == len(r_values) - 1:
+            if row == len(q_values) - 1:
                 ax.set_xlabel("# iterations until stopping")
             _report_panel_progress(
                 "Plot 3",
                 row,
                 col,
-                len(r_values),
                 len(q_values),
+                len(r_values),
                 r,
                 q,
                 show_progress,
@@ -1037,7 +1027,11 @@ def plot_relative_error_grid(
     axes[0, 0].set_ylim(0, y_max)
     fig.tight_layout(rect=(0, 0, 1, 0.86))
 
-    colorbar_axis = fig.add_axes([0.28, 0.885, 0.44, 0.014])
+    grid_left = axes[0, 0].get_position().x0
+    grid_right = axes[0, -1].get_position().x1
+    colorbar_axis = fig.add_axes(
+        [grid_left, 0.885, grid_right - grid_left, 0.014]
+    )
     colorbar_mappable = ScalarMappable(
         norm=band_color_norm,
         cmap=band_color_map,
@@ -1052,23 +1046,34 @@ def plot_relative_error_grid(
     colorbar.set_ticks(RELATIVE_ERROR_BAND_LEVELS)
     colorbar.set_ticklabels(
         [
-            f"{probability:.0%}"
+            "" if np.isclose(probability, 0.95)
+            else f"{probability:.0%}"
             for probability in RELATIVE_ERROR_BAND_LEVELS
         ]
     )
-    colorbar.ax.tick_params(length=0, labelsize=7)
+    colorbar.ax.tick_params(length=0)
     plt.setp(colorbar.ax.spines.values(), visible=False)
     colorbar.ax.axvline(0.95, color=RED, lw=1.5)
     colorbar.ax.set_title(
         "percentile of relative error", fontsize=9, pad=3
     )
-    for tick, probability in zip(
-        colorbar.ax.get_xticklabels(),
-        RELATIVE_ERROR_BAND_LEVELS,
-    ):
-        if np.isclose(probability, 0.95):
-            tick.set_color(RED)
-            tick.set_fontweight("bold")
+    tick_font = next(
+        tick.get_fontproperties()
+        for tick in colorbar.ax.get_xticklabels()
+        if tick.get_text()
+    )
+    colorbar.ax.annotate(
+        "95%",
+        xy=(0.95, 1),
+        xycoords=colorbar.ax.get_xaxis_transform(),
+        xytext=(0, 2),
+        textcoords="offset points",
+        ha="center",
+        va="bottom",
+        color=RED,
+        fontproperties=tick_font,
+        annotation_clip=False,
+    )
 
     _save(fig, output_path, dpi)
     return fig
@@ -1096,19 +1101,19 @@ def plot_sample_size_grid(
     bins=50,
     show_progress=False,
 ):
-    """Plot 4: original raw-n count histograms in r-by-q facets."""
+    """Plot 4: original raw-n count histograms in q-by-r facets."""
     r_values, q_values = _grid_values(configurations)
     original_r, original_q = _original_map_values(configurations)
     fig, axes = plt.subplots(
-        len(r_values),
         len(q_values),
-        figsize=(18, 11),
+        len(r_values),
+        figsize=(13, 14),
         sharex=False,
         sharey=True,
         squeeze=False,
     )
-    for row, r in enumerate(r_values):
-        for col, q in enumerate(q_values):
+    for row, q in enumerate(q_values):
+        for col, r in enumerate(r_values):
             ax = axes[row, col]
             config = _config(configurations, r, q)
             result = results[(float(r), float(q))]
@@ -1148,14 +1153,14 @@ def plot_sample_size_grid(
                 original_r=original_r,
                 original_q=original_q,
             )
-            if row == len(r_values) - 1:
+            if row == len(q_values) - 1:
                 ax.set_xlabel(r"$n$")
             _report_panel_progress(
                 "Plot 4",
                 row,
                 col,
-                len(r_values),
                 len(q_values),
+                len(r_values),
                 r,
                 q,
                 show_progress,
@@ -1192,19 +1197,19 @@ def plot_allocation_ratio_grid(
     bins=50,
     show_progress=False,
 ):
-    """Plot 5: original raw n1:n2 count histograms in r-by-q facets."""
+    """Plot 5: original raw n1:n2 count histograms in q-by-r facets."""
     r_values, q_values = _grid_values(configurations)
     original_r, original_q = _original_map_values(configurations)
     fig, axes = plt.subplots(
-        len(r_values),
         len(q_values),
-        figsize=(18, 11),
+        len(r_values),
+        figsize=(13, 14),
         sharex=False,
         sharey=True,
         squeeze=False,
     )
-    for row, r in enumerate(r_values):
-        for col, q in enumerate(q_values):
+    for row, q in enumerate(q_values):
+        for col, r in enumerate(r_values):
             ax = axes[row, col]
             config = _config(configurations, r, q)
             result = results[(float(r), float(q))]
@@ -1244,14 +1249,14 @@ def plot_allocation_ratio_grid(
                 original_r=original_r,
                 original_q=original_q,
             )
-            if row == len(r_values) - 1:
+            if row == len(q_values) - 1:
                 ax.set_xlabel(r"$n_1:n_2$")
             _report_panel_progress(
                 "Plot 5",
                 row,
                 col,
-                len(r_values),
                 len(q_values),
+                len(r_values),
                 r,
                 q,
                 show_progress,
