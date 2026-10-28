@@ -1,0 +1,39 @@
+# Python environments and caches
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.venv/
+venv/
+
+# Local working files
+/tmp/
+/.codex_worktrees/
+*.checkpoint.json
+
+# Raw simulation results and logs
+/simulations/grid/
+/simulations/factorial_smoke/
+/simulations/eps=*/
+/simulations/*.tar.gz
+/simulations/*.tar.xz
+/simulations/*.zip.part.*
+/simulations/*_out.txt
+
+# Disposable plotting caches and historical copies
+/visualizations/grid_plot_cache/
+/visualizations/.history_rebuild_runtime/
+/visualizations_BACKUP/
+
+# Local legacy utilities and analyses outside the paper release
+/.gitattributes
+/simulations/archive_results*.sh
+/simulations/bundle*_archives.sh
+/simulations/repack_grid_*.py
+/simulations/run.sh
+/tests/test_grid_archive_compatibility.py
+/tests/test_repack_grid_*.py
+/visualizations/*.png
+/visualizations/plot_*.ipynb
+/visualizations/figure_captions_proposed.md
+/visualizations/rebuild_full_grid_histories.py

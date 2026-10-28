@@ -1,6 +1,6 @@
 # Area-adjusted estimation for binary maps
 
-A command-line tool for adaptive stratified sampling to estimate the true area of Class 1 in a binary map (e.g. a map distinguishing deforestation from stable forest). Implements **Algorithm 1** from:
+Code and simulation summaries for reproducing the paper below, plus a command-line tool for adaptive stratified sampling of binary maps:
 
 > Oles V, Boschetti L, Roy DP, Dykhovychnyi O, Tubiello F, Mollicone D "*Accounting for needles amongst the earth observation haystacks: accurate area estimation of rare classes*"
 
@@ -26,7 +26,32 @@ At each iteration the tool:
 
 ## Requirements
 
-To use this tool, you must have Python available from the command line, with the `scipy` and `numpy` packages installed.
+The command-line tool requires NumPy and SciPy. The paper notebooks were tested with Python 3.12. Install their dependencies from the repository root:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Generating new simulations additionally requires MPI and `mpi4py`.
+
+## Reproducing the paper
+
+Start `jupyter lab` from the repository root, open a notebook in `visualizations/`, and run all cells. The notebooks also run directly from `visualizations/`.
+
+| Paper item | Notebook |
+|---|---|
+| Figure 1 | `figure_1.ipynb` |
+| Figure 2; Figures S1–S2 | `figure_2_S1_S2.ipynb` |
+| Figure 3 | `figure_3.ipynb` |
+| Figure 4 | `figure_4.ipynb` |
+| Figure 5 | `figure_5.ipynb` |
+| Tables S2–S4 | `tables_S2_S4.ipynb` |
+
+All paper figures are saved as `outputs/figures/figure_1.png` through `figure_5.png`, plus `figure_S1.png` and `figure_S2.png`. Numeric CSV tables are saved in `outputs/tables/`. All figures use the shared plotting style and 300 dpi export setting.
+
+Grid analyses use the 35 published summaries in `data/published_summaries/`, with 10,000 runs per configuration; raw simulation archives are not required. `data/manifest.json` maps notebooks to outputs and records input SHA-256 checksums. All manifest paths are relative to the repository root.
+
+The historical simulation-generating revision and seed scheme have not yet been verified.
 
 ## Usage examples
 

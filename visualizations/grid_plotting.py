@@ -9,6 +9,7 @@ from pathlib import Path
 from datetime import datetime
 import io
 import json
+import lzma
 import operator
 import re
 import tarfile
@@ -17,6 +18,8 @@ import warnings
 
 import matplotlib.pyplot as plt
 from matplotlib.cm import ScalarMappable
+from matplotlib.collections import LineCollection, PolyCollection
+from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
 from matplotlib.colors import BoundaryNorm, ListedColormap, to_rgba
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
@@ -38,6 +41,8 @@ RELATIVE_ERROR_BAND_LEVELS = np.asarray(
 )
 RELATIVE_ERROR_QUANTILE_LEVELS = RELATIVE_ERROR_BAND_LEVELS[1:]
 CACHE_VERSION = 2
+PUBLISHED_SUMMARY_VERSION = 1
+PAPER_DPI = 300
 
 
 class _ForwardOnlyReader(io.RawIOBase):
@@ -118,7 +123,9 @@ def build_configurations(root_dir, data_dir=None):
         candidates = [directory / dirname for directory in data_dirs]
         return next(
             (path for path in candidates
-             if path.is_dir() or Path(f"{path}.tar.gz").is_file()),
+             if path.is_dir() or _resolve_archive_path(
+                 Path(f"{path}.tar.gz")
+             ).is_file()),
             candidates[0],
         )
 
@@ -138,6 +145,7 @@ def build_configurations(root_dir, data_dir=None):
     for r in grid["r"]:
         n1 = round(r * total)
         n2 = total - n1
+        n_ap = a_priori_sample_size_bound(r, eps, alpha)
         for q in grid["q"]:
             p2 = q * n1 / n2
             if not 0 < p2 < 1:
@@ -148,9 +156,11 @@ def build_configurations(root_dir, data_dir=None):
                 )
             sd2 = np.sqrt(p2 * (1 - p2))
             true_area = n1 * (1 - p1) + n2 * p2
-            n_min = (
-                z / eps * (n1 * sd1 + n2 * sd2) / true_area
-            ) ** 2
+            n_min = int(
+                np.ceil(
+                    (z / eps * (n1 * sd1 + n2 * sd2) / true_area) ** 2
+                )
+            )
             lambda_opt = n1 * sd1 / (n2 * sd2)
             stem = (
                 f"eps={eps},alpha={alpha},p1={p1:.4f},p2={p2:.4f},"
@@ -162,17 +172,24 @@ def build_configurations(root_dir, data_dir=None):
                 {
                     "r": float(r),
                     "q": float(q),
+                    "eps": eps,
+                    "alpha": alpha,
                     "p1": p1,
                     "p2": p2,
                     "N1": n1,
                     "N2": n2,
                     "true_area": true_area,
                     "n_min": n_min,
+                    "n_ap": n_ap,
                     "lambda_opt": lambda_opt,
                     "sim_dir": sim_dir,
-                    "archive_path": Path(f"{sim_dir}.tar.gz"),
+                    "archive_path": _resolve_archive_path(
+                        Path(f"{sim_dir}.tar.gz")
+                    ),
                     "legacy_sim_dir": legacy_sim_dir,
-                    "legacy_archive_path": Path(f"{legacy_sim_dir}.tar.gz"),
+                    "legacy_archive_path": _resolve_archive_path(
+                        Path(f"{legacy_sim_dir}.tar.gz")
+                    ),
                 }
             )
 
@@ -233,11 +250,25 @@ def _archive_fingerprint(archive_path, config):
     )
 
 
+def _resolve_archive_path(archive_path):
+    """Prefer a completed XZ archive, including for old gzip configurations."""
+    archive_path = Path(archive_path)
+    for suffix in (".tar.xz", ".tar.gz"):
+        if archive_path.name.endswith(suffix):
+            stem = str(archive_path)[:-len(suffix)]
+            for extension in (".tar.xz", ".tar.gz"):
+                candidate = Path(f"{stem}{extension}")
+                if candidate.is_file():
+                    return candidate
+            break
+    return archive_path
+
+
 def _archive_path(config):
     configured = getattr(config, "archive_path", None)
     if configured is not None:
-        return Path(configured)
-    return Path(f"{config.sim_dir}.tar.gz")
+        return _resolve_archive_path(configured)
+    return _resolve_archive_path(Path(f"{config.sim_dir}.tar.gz"))
 
 
 def _choose_source(config, source_mode):
@@ -251,7 +282,7 @@ def _choose_source(config, source_mode):
     legacy_directory = getattr(config, "legacy_sim_dir", None)
     legacy = []
     if legacy_archive is not None:
-        legacy.append(("archive", Path(legacy_archive)))
+        legacy.append(("archive", _resolve_archive_path(legacy_archive)))
     if legacy_directory is not None:
         legacy.append(("directory", Path(legacy_directory)))
     for kind, path in current + legacy:
@@ -528,7 +559,7 @@ def load_configuration(
     else:
         archive_before = _archive_fingerprint(source_path, config)
         try:
-            with tarfile.open(source_path, mode="r|gz") as archive:
+            with tarfile.open(source_path, mode="r|*") as archive:
                 for member in archive:
                     if not member.isfile():
                         continue
@@ -563,7 +594,9 @@ def load_configuration(
                 archive_before, _archive_fingerprint(source_path, config)
             ):
                 raise RuntimeError("archive changed while it was being read")
-        except (EOFError, OSError, RuntimeError, tarfile.TarError) as error:
+        except (
+            EOFError, OSError, RuntimeError, tarfile.TarError, lzma.LZMAError
+        ) as error:
             source_complete = False
             warnings.warn(f"Stopped reading {source_path}: {error}")
 
@@ -716,6 +749,173 @@ def load_grid_results(
     return results
 
 
+def set_paper_style():
+    """Apply the shared styling used by the paper's plotting notebooks."""
+    sns.set_context("paper")
+    sns.set_style("darkgrid")
+
+
+def paper_output_dir(repository_dir, kind="figures"):
+    """Return the shared directory for paper figures or numeric tables."""
+    if kind not in {"figures", "tables"}:
+        raise ValueError("kind must be 'figures' or 'tables'")
+    directory = Path(repository_dir) / "outputs" / kind
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def load_published_grid_results(
+    configurations,
+    summary_dir,
+    *,
+    expected_replications=10000,
+    show_progress=False,
+):
+    """Read complete, versioned summaries without accessing raw simulations.
+
+    These are published inputs, rather than disposable archive caches. Each NPZ
+    carries the physical configuration, target accuracy and confidence level,
+    terminal arrays, and the full common history of percentile curves. Missing
+    or incompatible inputs raise an error; this function never rebuilds them.
+    """
+    if isinstance(expected_replications, (bool, np.bool_)):
+        raise TypeError("expected_replications must be a positive integer")
+    try:
+        expected_replications = operator.index(expected_replications)
+    except TypeError as error:
+        raise TypeError(
+            "expected_replications must be a positive integer"
+        ) from error
+    if expected_replications <= 0:
+        raise ValueError("expected_replications must be a positive integer")
+
+    metadata = ("r", "q", "p1", "p2", "N1", "N2", "true_area", "eps", "alpha")
+    array_keys = (
+        "replications", "n", "ratio", "terminal_relative_error",
+        "q95_relative_error", "relative_error_quantile_levels",
+        "relative_error_quantiles", "source_count", "skipped",
+    )
+    required = {"summary_version", *metadata, *array_keys}
+    results = {}
+    for position, config in enumerate(configurations.itertuples(index=False), 1):
+        path = Path(summary_dir) / (
+            f"q={config.q!r},r={config.r!r},replications=all,steps=all.npz"
+        )
+        try:
+            with np.load(path, allow_pickle=False) as published:
+                missing = required.difference(published.files)
+                if missing:
+                    raise ValueError(f"missing fields: {', '.join(sorted(missing))}")
+                values = {key: published[key] for key in required}
+        except FileNotFoundError as error:
+            raise FileNotFoundError(f"Missing published summary: {path}") from error
+        except (OSError, TypeError, ValueError) as error:
+            raise ValueError(f"Invalid published summary {path}: {error}") from error
+
+        def fail(message):
+            raise ValueError(f"Invalid published summary {path}: {message}")
+
+        def scalar(name, *, integer=False):
+            value = values[name]
+            if value.ndim != 0 or value.dtype.kind not in "iuf":
+                fail(f"{name} must be a numeric scalar")
+            if not np.isfinite(value):
+                fail(f"{name} must be finite")
+            if integer and not np.issubdtype(value.dtype, np.integer):
+                fail(f"{name} must be an integer")
+            return value.item()
+
+        if scalar("summary_version", integer=True) != PUBLISHED_SUMMARY_VERSION:
+            fail(f"unsupported summary_version (expected {PUBLISHED_SUMMARY_VERSION})")
+        for name in metadata:
+            value = scalar(name, integer=name in ("N1", "N2"))
+            expected = getattr(config, name)
+            if not np.isclose(value, expected, rtol=1e-12, atol=0):
+                fail(f"{name} does not match the requested configuration")
+        if scalar("source_count", integer=True) != expected_replications:
+            fail(f"source_count must equal {expected_replications}")
+        if scalar("skipped", integer=True) != 0:
+            fail("complete published summaries cannot contain skipped runs")
+
+        for name in ("replications", "n", "ratio", "terminal_relative_error"):
+            value = values[name]
+            if value.shape != (expected_replications,):
+                fail(f"{name} must contain {expected_replications} values")
+            if value.dtype.kind not in "iuf" or not np.all(np.isfinite(value)):
+                fail(f"{name} must contain finite numeric values")
+        replications = values["replications"]
+        if (
+            not np.issubdtype(replications.dtype, np.integer)
+            or np.any(replications < 0)
+            or len(np.unique(replications)) != expected_replications
+        ):
+            fail("replications must contain unique nonnegative integer IDs")
+        sample_sizes = values["n"]
+        if not np.issubdtype(sample_sizes.dtype, np.integer) or np.any(sample_sizes < 2):
+            fail("n must contain integer sample sizes of at least 2")
+        if np.any(values["ratio"] <= 0):
+            fail("ratio must contain positive values")
+        if np.any(values["terminal_relative_error"] < 0):
+            fail("terminal_relative_error cannot be negative")
+
+        levels = values["relative_error_quantile_levels"]
+        if not np.array_equal(levels, RELATIVE_ERROR_QUANTILE_LEVELS):
+            fail("unexpected percentile levels")
+        curves = values["relative_error_quantiles"]
+        history = int(np.min(sample_sizes)) - 1
+        if curves.shape != (len(levels), history):
+            fail("percentile curves must retain the full common history")
+        if (
+            curves.dtype.kind not in "iuf"
+            or not np.all(np.isfinite(curves))
+            or np.any(curves < 0)
+            or np.any(np.diff(curves, axis=0) < 0)
+        ):
+            fail("percentile curves must be finite, nonnegative and ordered")
+        q95_index = int(np.flatnonzero(np.isclose(levels, 0.95))[0])
+        if not np.array_equal(values["q95_relative_error"], curves[q95_index]):
+            fail("q95_relative_error does not match its percentile curve")
+        if not np.allclose(
+            curves[:, 0],
+            np.quantile(values["terminal_relative_error"], levels),
+            rtol=1e-6,
+            atol=1e-7,
+        ):
+            fail("stopping percentiles do not match terminal relative errors")
+
+        key = (float(config.r), float(config.q))
+        if key in results:
+            fail("duplicate configuration")
+        results[key] = {
+            "r": key[0],
+            "q": key[1],
+            **{name: values[name] for name in array_keys},
+            "source_count": int(values["source_count"]),
+            "skipped": 0,
+            "cache_hit": True,
+            "source": "published_summary",
+        }
+        if show_progress:
+            report_progress(
+                f"Published summaries: {position}/{len(configurations)} "
+                f"(r={_percent_label(config.r)}, q={_percent_label(config.q)}): "
+                f"{expected_replications:,} valid simulations"
+            )
+    return results
+
+
+def load_paper_grid(repository_dir, *, show_progress=False):
+    """Load the paper's configurations and published summaries from a checkout."""
+    repository_dir = Path(repository_dir)
+    params, grid, configurations = build_configurations(repository_dir / "simulations")
+    results = load_published_grid_results(
+        configurations,
+        repository_dir / "data" / "published_summaries",
+        show_progress=show_progress,
+    )
+    return params, grid, configurations, results
+
+
 def completeness_table(configurations, results, expected_replications=10000):
     rows = []
     for config in configurations.itertuples(index=False):
@@ -771,6 +971,166 @@ def _grid_values(configurations):
     return r_values, q_values
 
 
+def a_priori_sample_size_bound(r, eps, alpha, p1_upper=0.5):
+    """Return the rounded worst-case normal-approximation benchmark."""
+    r = float(r)
+    p1_upper = float(p1_upper)
+    if not 0 < r < 1:
+        raise ValueError("r must be between 0 and 1")
+    if not 0 < p1_upper < 1:
+        raise ValueError("p1_upper must be between 0 and 1")
+    if eps <= 0 or not 0 < alpha < 1:
+        raise ValueError(
+            "eps must be positive and alpha must be between 0 and 1"
+        )
+
+    # N1dot/N2dot = r/(1-r), so this is the ODS value 2*N1dot/N2dot.
+    p2_upper = 2 * r / (1 - r)
+    p2_star = min(
+        p2_upper,
+        r * (1 - p1_upper) / (1 + r + 2 * np.sqrt(r * p1_upper)),
+    )
+    z = float(norm.ppf(1 - alpha / 2))
+    numerator = (
+        r * np.sqrt(p1_upper * (1 - p1_upper))
+        + (1 - r) * np.sqrt(p2_star * (1 - p2_star))
+    )
+    denominator = r * (1 - p1_upper) + (1 - r) * p2_star
+    return int(np.ceil((z / eps * numerator / denominator) ** 2))
+
+
+def supplementary_summary_table(
+    configurations,
+    results,
+    params,
+    stopping_tolerance=0.1,
+):
+    """Numeric q-by-r summaries shared by supplementary tables and plots."""
+    threshold = float(np.float32(stopping_tolerance))
+    rows = []
+    for config in configurations.itertuples(index=False):
+        result = results[(float(config.r), float(config.q))]
+        errors = np.asarray(result["terminal_relative_error"], dtype=float)
+        sample_sizes = np.asarray(result["n"], dtype=float)
+        ratios = np.asarray(result["ratio"], dtype=float)
+        n_min = int(np.ceil(config.n_min))
+
+        q95 = (
+            float(np.quantile(errors, 0.95))
+            if errors.size
+            else np.nan
+        )
+        count_within = int(np.count_nonzero(errors <= threshold))
+        percent_within = (
+            100 * count_within / errors.size
+            if errors.size
+            else np.nan
+        )
+        median_n = (
+            float(np.median(sample_sizes))
+            if sample_sizes.size
+            else np.nan
+        )
+        median_ratio = (
+            float(np.median(ratios))
+            if ratios.size
+            else np.nan
+        )
+        rows.append(
+            {
+                "r": float(config.r),
+                "q": float(config.q),
+                "q95_stopping_relative_error": q95,
+                "count_within_stopping_tolerance": count_within,
+                "stopping_error_replications": errors.size,
+                "percent_within_stopping_tolerance": percent_within,
+                "n_min": n_min,
+                "median_n": median_n,
+                "median_n_over_n_min": median_n / n_min,
+                "lambda_opt": float(config.lambda_opt),
+                "median_allocation_ratio": median_ratio,
+                "median_allocation_over_lambda_opt": (
+                    median_ratio / config.lambda_opt
+                ),
+                "replications": sample_sizes.size,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+
+def text_grid_tables(
+    configurations,
+    results,
+    params,
+    stopping_tolerance=0.1,
+):
+    """Return copyable q-row by r-column text summaries for Plots 3--5."""
+    rows = []
+    for config in configurations.itertuples(index=False):
+        result = results[(float(config.r), float(config.q))]
+        errors = np.asarray(result["terminal_relative_error"], dtype=float)
+        sample_sizes = np.asarray(result["n"], dtype=float)
+        ratios = np.asarray(result["ratio"], dtype=float)
+        n_min = int(np.ceil(config.n_min))
+        n_min_text = f"{n_min:,}"
+
+        if errors.size:
+            q95 = float(np.quantile(errors, 0.95))
+            threshold = float(np.float32(stopping_tolerance))
+            count_within = int(np.count_nonzero(errors <= threshold))
+            within = 100 * count_within / errors.size
+            error_cell = (
+                f"{q95:.4f} | {count_within:,}/{errors.size:,} | {within:.1f}%"
+            )
+        else:
+            error_cell = "NA | 0/0 | NA"
+
+        if sample_sizes.size:
+            median_n = float(np.median(sample_sizes))
+            median_n_text = f"{median_n:,.1f}".rstrip("0").rstrip(".")
+            sample_cell = (
+                f"{n_min_text} | {median_n_text} | {median_n / n_min:.3f}"
+            )
+        else:
+            sample_cell = f"{n_min_text} | NA | NA"
+
+        if ratios.size:
+            median_ratio = float(np.median(ratios))
+            allocation_cell = (
+                f"{config.lambda_opt:.4f} | {median_ratio:.4f} | "
+                f"{median_ratio / config.lambda_opt:.3f}"
+            )
+        else:
+            allocation_cell = f"{config.lambda_opt:.4f} | NA | NA"
+
+        rows.append(
+            {
+                "r": float(config.r),
+                "q": float(config.q),
+                "relative_error": error_cell,
+                "sample_size": sample_cell,
+                "allocation": allocation_cell,
+            }
+        )
+
+    summaries = pd.DataFrame(rows)
+    r_values, q_values = _grid_values(configurations)
+
+    def as_grid(column):
+        table = summaries.pivot(index="q", columns="r", values=column)
+        table = table.reindex(index=q_values, columns=r_values)
+        table.index = [f"q={_percent_label(value)}" for value in q_values]
+        table.columns = [f"r={_percent_label(value)}" for value in r_values]
+        return table.rename_axis(index=None, columns=None)
+
+    return {
+        "relative_error": as_grid("relative_error"),
+        "sample_size": as_grid("sample_size"),
+        "allocation": as_grid("allocation"),
+    }
+
+
 def _config(configurations, r, q):
     selected = configurations[
         (configurations["r"] == r) & (configurations["q"] == q)
@@ -816,9 +1176,10 @@ def _mark_panel(
     if row == 0:
         ax.set_title(_facet_parameter_label("r", r, original_r))
     if col == 0:
-        ax.set_ylabel(
-            _facet_parameter_label("q", q, original_q) + f"\n{y_label}"
-        )
+        label = _facet_parameter_label("q", q, original_q)
+        if y_label is not None:
+            label += f"\n{y_label}"
+        ax.set_ylabel(label)
     if show_count:
         ax.text(
             0.03,
@@ -854,6 +1215,27 @@ def _report_panel_progress(
 def _save(fig, output_path, dpi):
     if output_path is not None:
         fig.savefig(output_path, bbox_inches="tight", dpi=dpi)
+
+
+def _label_panel_grid(fig, axes, x_label, y_label, *, top):
+    """Use moderately larger type and one pair of labels for the grid."""
+    for row in axes:
+        for col, ax in enumerate(row):
+            ax.set_xlabel("")
+            if col != 0:
+                ax.set_ylabel("")  # Clear the histogram's default count label.
+            ax.title.set_fontsize(12)
+            ax.yaxis.label.set_fontsize(12)
+            ax.tick_params(axis="both", labelsize=11)
+    shared_x = fig.supxlabel(x_label, fontsize=13, y=0.01)
+    shared_y = fig.supylabel(y_label, fontsize=13, x=0.008)
+    fig.tight_layout(rect=(0, 0, 1, top))
+    shared_x.set_x(
+        (axes[0, 0].get_position().x0 + axes[0, -1].get_position().x1) / 2
+    )
+    shared_y.set_y(
+        (axes[-1, 0].get_position().y0 + axes[0, 0].get_position().y1) / 2
+    )
 
 
 def _relative_error_band_style():
@@ -1006,13 +1388,11 @@ def plot_relative_error_grid(
                 row,
                 col,
                 len(result["n"]),
-                "relative error",
+                None,
                 show_count=False,
                 original_r=original_r,
                 original_q=original_q,
             )
-            if row == len(q_values) - 1:
-                ax.set_xlabel("# iterations until stopping")
             _report_panel_progress(
                 "Plot 3",
                 row,
@@ -1025,7 +1405,9 @@ def plot_relative_error_grid(
             )
 
     axes[0, 0].set_ylim(0, y_max)
-    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    _label_panel_grid(
+        fig, axes, "# iterations until stopping", "relative error", top=0.86
+    )
 
     grid_left = axes[0, 0].get_position().x0
     grid_right = axes[0, -1].get_position().x1
@@ -1051,11 +1433,11 @@ def plot_relative_error_grid(
             for probability in RELATIVE_ERROR_BAND_LEVELS
         ]
     )
-    colorbar.ax.tick_params(length=0)
+    colorbar.ax.tick_params(length=0, labelsize=12)
     plt.setp(colorbar.ax.spines.values(), visible=False)
     colorbar.ax.axvline(0.95, color=RED, lw=1.5)
     colorbar.ax.set_title(
-        "percentile of relative error", fontsize=9, pad=3
+        "percentile of relative error", fontsize=13, pad=4
     )
     tick_font = next(
         tick.get_fontproperties()
@@ -1134,6 +1516,7 @@ def plot_sample_size_grid(
                     color="k",
                     lw=1.2,
                     ls=(0, (2, 2)),
+                    zorder=5,
                 )
             else:
                 ax.text(
@@ -1144,17 +1527,21 @@ def plot_sample_size_grid(
                     ha="center",
                     va="center",
                 )
-            ax.axvline(config.n_min, color=RED, lw=1.2)
+            ax.axvline(config.n_min, color=RED, lw=1.2, zorder=4)
             ax.margins(x=0.03)
-            ax.xaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))
             _mark_panel(
-                ax, r, q, row, col, len(values), "# simulations",
+                ax, r, q, row, col, len(values), None,
                 show_count=False,
                 original_r=original_r,
                 original_q=original_q,
             )
-            if row == len(q_values) - 1:
-                ax.set_xlabel(r"$n$")
+            if row == 0 and hasattr(config, "n_ap"):
+                n_ap_value = f"{int(config.n_ap):,}"
+                n_ap_label = rf"$n_{{\mathrm{{AP}}}}={n_ap_value}$"
+                if _is_original_map_value(r, original_r):
+                    n_ap_label = rf"$\mathbf{{n_{{AP}}={n_ap_value}}}$"
+                ax.set_title(ax.get_title() + "\n" + n_ap_label)
             _report_panel_progress(
                 "Plot 4",
                 row,
@@ -1174,7 +1561,7 @@ def plot_sample_size_grid(
                 color="k",
                 lw=1.2,
                 ls=(0, (2, 2)),
-                label="median",
+                label=r"median $n$",
             ),
             Line2D([0], [0], color=RED, lw=1.2, label=r"$n_{\min}$"),
         ],
@@ -1182,8 +1569,9 @@ def plot_sample_size_grid(
         ncol=2,
         frameon=False,
         bbox_to_anchor=(0.5, 0.965),
+        fontsize=12,
     )
-    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    _label_panel_grid(fig, axes, r"$n$", "# simulations", top=0.92)
     _save(fig, output_path, dpi)
     return fig
 
@@ -1197,7 +1585,7 @@ def plot_allocation_ratio_grid(
     bins=50,
     show_progress=False,
 ):
-    """Plot 5: original raw n1:n2 count histograms in q-by-r facets."""
+    """Plot 5: allocation lambda = n1/n2 count histograms in q-by-r facets."""
     r_values, q_values = _grid_values(configurations)
     original_r, original_q = _original_map_values(configurations)
     fig, axes = plt.subplots(
@@ -1230,6 +1618,7 @@ def plot_allocation_ratio_grid(
                     color="k",
                     lw=1.2,
                     ls=(0, (2, 2)),
+                    zorder=5,
                 )
             else:
                 ax.text(
@@ -1240,17 +1629,15 @@ def plot_allocation_ratio_grid(
                     ha="center",
                     va="center",
                 )
-            ax.axvline(config.lambda_opt, color=RED, lw=1.2)
+            ax.axvline(config.lambda_opt, color=RED, lw=1.2, zorder=4)
             ax.margins(x=0.03)
-            ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=3))
             _mark_panel(
-                ax, r, q, row, col, len(values), "# simulations",
+                ax, r, q, row, col, len(values), None,
                 show_count=False,
                 original_r=original_r,
                 original_q=original_q,
             )
-            if row == len(q_values) - 1:
-                ax.set_xlabel(r"$n_1:n_2$")
             _report_panel_progress(
                 "Plot 5",
                 row,
@@ -1270,7 +1657,7 @@ def plot_allocation_ratio_grid(
                 color="k",
                 lw=1.2,
                 ls=(0, (2, 2)),
-                label="median",
+                label=r"median $\lambda$",
             ),
             Line2D(
                 [0],
@@ -1284,8 +1671,9 @@ def plot_allocation_ratio_grid(
         ncol=2,
         frameon=False,
         bbox_to_anchor=(0.5, 0.965),
+        fontsize=12,
     )
-    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    _label_panel_grid(fig, axes, r"$\lambda$", "# simulations", top=0.92)
     _save(fig, output_path, dpi)
     return fig
 
@@ -1377,3 +1765,601 @@ def plot_grid_overview(
     fig.tight_layout(rect=(0, 0, 1, 0.94))
     _save(fig, output_path, dpi)
     return fig, summary
+
+
+def _q_by_r_matrix(summary, configurations, metric):
+    r_values, q_values = _grid_values(configurations)
+    return (
+        summary.pivot(index="q", columns="r", values=metric)
+        .reindex(index=q_values, columns=r_values)
+    )
+
+
+def _mapped_text_color(cmap, color_norm, value):
+    red, green, blue, _ = cmap(color_norm(value))
+    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    return "black" if luminance > 0.55 else "white"
+
+
+def plot_stopping_summary_heatmap(
+    configurations,
+    results,
+    params,
+    *,
+    stopping_tolerance=0.1,
+    output_path=None,
+    dpi=300,
+    show_progress=False,
+):
+    """Split-cell heatmap of stopping error and target attainment."""
+    if stopping_tolerance <= 0:
+        raise ValueError("stopping_tolerance must be positive")
+
+    summary = supplementary_summary_table(
+        configurations,
+        results,
+        params,
+        stopping_tolerance=stopping_tolerance,
+    )
+    q95 = _q_by_r_matrix(
+        summary,
+        configurations,
+        "q95_stopping_relative_error",
+    )
+    coverage = _q_by_r_matrix(
+        summary,
+        configurations,
+        "percent_within_stopping_tolerance",
+    )
+    r_values, q_values = _grid_values(configurations)
+    original_r, original_q = _original_map_values(configurations)
+    n_rows, n_cols = len(q_values), len(r_values)
+
+    q95_values = q95.to_numpy(dtype=float)
+    coverage_values = coverage.to_numpy(dtype=float)
+    finite_q95 = q95_values[np.isfinite(q95_values)]
+    finite_coverage = coverage_values[np.isfinite(coverage_values)]
+    minimum_span = max(abs(stopping_tolerance) * 0.05, 0.001)
+    q95_span = max(
+        minimum_span,
+        *np.abs(finite_q95 - stopping_tolerance),
+    )
+    q95_norm = TwoSlopeNorm(
+        vmin=max(0.0, stopping_tolerance - q95_span),
+        vcenter=stopping_tolerance,
+        vmax=stopping_tolerance + q95_span,
+    )
+    coverage_target = 100 * (1 - params["alpha"])
+    coverage_padding = 1.0
+    coverage_min = (
+        float(np.min(finite_coverage))
+        if finite_coverage.size
+        else coverage_target
+    )
+    coverage_max = (
+        float(np.max(finite_coverage))
+        if finite_coverage.size
+        else coverage_target
+    )
+    coverage_norm = TwoSlopeNorm(
+        vmin=max(
+            0.0,
+            min(coverage_min, coverage_target - coverage_padding),
+        ),
+        vcenter=coverage_target,
+        vmax=min(
+            100.0,
+            max(coverage_max, coverage_target + coverage_padding),
+        ),
+    )
+    q95_cmap = plt.get_cmap("coolwarm").copy()
+    coverage_cmap = LinearSegmentedColormap.from_list(
+        "coverage_diverging",
+        ["#762a83", "#ffffff", "#1b7837"],
+        N=257,
+    )
+    q95_cmap.set_bad("#e6e6e6")
+    coverage_cmap.set_bad("#e6e6e6")
+
+    upper_left = []
+    lower_right = []
+    diagonals = []
+    for row in range(n_rows):
+        for col in range(n_cols):
+            upper_left.append(
+                [(col, row), (col + 1, row), (col, row + 1)]
+            )
+            lower_right.append(
+                [
+                    (col + 1, row),
+                    (col, row + 1),
+                    (col + 1, row + 1),
+                ]
+            )
+            diagonals.append(
+                [(col + 1, row), (col, row + 1)]
+            )
+
+    fig, ax = plt.subplots(figsize=(7.5, 10))
+    q95_collection = PolyCollection(
+        upper_left,
+        cmap=q95_cmap,
+        norm=q95_norm,
+        edgecolors="none",
+        zorder=1,
+    )
+    q95_collection.set_array(np.ma.masked_invalid(q95_values.ravel()))
+    coverage_collection = PolyCollection(
+        lower_right,
+        cmap=coverage_cmap,
+        norm=coverage_norm,
+        edgecolors="none",
+        zorder=1,
+    )
+    coverage_collection.set_array(
+        np.ma.masked_invalid(coverage_values.ravel())
+    )
+    ax.add_collection(q95_collection)
+    ax.add_collection(coverage_collection)
+
+    boundaries = [
+        ((col, 0), (col, n_rows))
+        for col in range(n_cols + 1)
+    ]
+    boundaries.extend(
+        [((0, row), (n_cols, row)) for row in range(n_rows + 1)]
+    )
+    ax.add_collection(
+        LineCollection(
+            boundaries,
+            colors="white",
+            linewidths=0.8,
+            zorder=2,
+        )
+    )
+    ax.add_collection(
+        LineCollection(
+            diagonals,
+            colors="white",
+            linewidths=0.8,
+            zorder=2,
+        )
+    )
+
+    annotation_size = plt.rcParams["xtick.labelsize"]
+    for row in range(n_rows):
+        for col in range(n_cols):
+            q95_value = q95_values[row, col]
+            coverage_value = coverage_values[row, col]
+            if not np.isfinite(q95_value) and not np.isfinite(
+                coverage_value
+            ):
+                ax.text(
+                    col + 0.5,
+                    row + 0.5,
+                    "NA",
+                    ha="center",
+                    va="center",
+                    fontsize=annotation_size,
+                    zorder=3,
+                )
+                continue
+            if np.isfinite(q95_value):
+                ax.text(
+                    col + 1 / 3,
+                    row + 1 / 3,
+                    f"{q95_value:.3f}",
+                    ha="center",
+                    va="center",
+                    color=_mapped_text_color(
+                        q95_cmap, q95_norm, q95_value
+                    ),
+                    fontsize=annotation_size,
+                    zorder=3,
+                )
+            else:
+                ax.text(
+                    col + 1 / 3,
+                    row + 1 / 3,
+                    "NA",
+                    ha="center",
+                    va="center",
+                    fontsize=annotation_size,
+                    zorder=3,
+                )
+            if np.isfinite(coverage_value):
+                ax.text(
+                    col + 2 / 3,
+                    row + 2 / 3,
+                    f"{coverage_value:.1f}%",
+                    ha="center",
+                    va="center",
+                    color=_mapped_text_color(
+                        coverage_cmap,
+                        coverage_norm,
+                        coverage_value,
+                    ),
+                    fontsize=annotation_size,
+                    zorder=3,
+                )
+            else:
+                ax.text(
+                    col + 2 / 3,
+                    row + 2 / 3,
+                    "NA",
+                    ha="center",
+                    va="center",
+                    fontsize=annotation_size,
+                    zorder=3,
+                )
+
+    ax.set_xlim(0, n_cols)
+    ax.set_ylim(n_rows, 0)
+    ax.set_aspect("equal")
+    ax.set_xticks(
+        np.arange(n_cols) + 0.5,
+        [_percent_label(value) for value in r_values],
+    )
+    ax.set_yticks(
+        np.arange(n_rows) + 0.5,
+        [_percent_label(value) for value in q_values],
+    )
+    ax.xaxis.tick_top()
+    ax.xaxis.set_label_position("top")
+    ax.set_xlabel(r"$r$")
+    ax.set_ylabel(r"$q$")
+    ax.tick_params(axis="both", length=0)
+    _bold_original_tick(ax.get_xticklabels(), original_r)
+    _bold_original_tick(ax.get_yticklabels(), original_q)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    fig.subplots_adjust(left=0.14, right=0.97, top=0.91, bottom=0.22)
+    fig.canvas.draw()
+    grid_position = ax.get_position()
+    q95_colorbar_axis = fig.add_axes(
+        [
+            grid_position.x0,
+            grid_position.y0 - 0.075,
+            grid_position.width,
+            0.018,
+        ]
+    )
+    coverage_colorbar_axis = fig.add_axes(
+        [
+            grid_position.x0,
+            grid_position.y0 - 0.155,
+            grid_position.width,
+            0.018,
+        ]
+    )
+    q95_colorbar = fig.colorbar(
+        q95_collection,
+        cax=q95_colorbar_axis,
+        orientation="horizontal",
+    )
+    q95_colorbar.set_label(
+        "upper-left: 95th percentile relative error"
+    )
+    q95_colorbar.ax.xaxis.set_label_position("top")
+    q95_colorbar.ax.axvline(
+        stopping_tolerance,
+        color=RED,
+        lw=1.2,
+    )
+    coverage_colorbar = fig.colorbar(
+        coverage_collection,
+        cax=coverage_colorbar_axis,
+        orientation="horizontal",
+    )
+    coverage_colorbar.set_label(
+        "lower-right: simulations achieving relative error "
+        f"≤ {stopping_tolerance:g} (%)"
+    )
+    coverage_ticks = [
+        tick
+        for tick in coverage_colorbar.get_ticks()
+        if coverage_norm.vmin <= tick <= coverage_norm.vmax
+    ]
+    coverage_colorbar.set_ticks(sorted({*coverage_ticks, coverage_target}))
+    coverage_colorbar.ax.xaxis.set_label_position("top")
+
+    if show_progress:
+        report_progress(
+            "Supplementary stopping summary: completed "
+            f"{n_rows * n_cols} split cells"
+        )
+    _save(fig, output_path, dpi)
+    return fig, summary
+
+
+def _plot_boxplot_grid(
+    configurations,
+    results,
+    value_key,
+    reference_for,
+    x_label,
+    reference_label,
+    plot_name,
+    *,
+    output_path=None,
+    dpi=300,
+    integer_ticks=False,
+    show_progress=False,
+):
+    r_values, q_values = _grid_values(configurations)
+    original_r, original_q = _original_map_values(configurations)
+    fig, axes = plt.subplots(
+        len(q_values),
+        len(r_values),
+        figsize=(13, 14),
+        sharex=False,
+        sharey=False,
+        squeeze=False,
+    )
+    for row, q in enumerate(q_values):
+        for col, r in enumerate(r_values):
+            ax = axes[row, col]
+            config = _config(configurations, r, q)
+            result = results[(float(r), float(q))]
+            values = np.asarray(result[value_key], dtype=float)
+            values = values[np.isfinite(values)]
+            if values.size:
+                ax.boxplot(
+                    values,
+                    vert=False,
+                    positions=[0],
+                    widths=0.55,
+                    showfliers=False,
+                    patch_artist=True,
+                    manage_ticks=False,
+                    boxprops={
+                        "facecolor": CYAN,
+                        "edgecolor": "black",
+                        "alpha": 0.5,
+                        "linewidth": 0.8,
+                    },
+                    medianprops={"color": "black", "linewidth": 1.2},
+                    whiskerprops={"color": "black", "linewidth": 0.8},
+                    capprops={"color": "black", "linewidth": 0.8},
+                )
+            else:
+                ax.text(
+                    0.5,
+                    0.5,
+                    "No data",
+                    transform=ax.transAxes,
+                    ha="center",
+                    va="center",
+                )
+            reference = float(reference_for(config))
+            ax.axvline(reference, color=RED, lw=1.2)
+            ax.set_ylim(-0.8, 0.8)
+            ax.set_yticks([])
+            ax.grid(False, axis="y")
+            ax.margins(x=0.03)
+            ax.xaxis.set_major_locator(
+                MaxNLocator(nbins=4, integer=integer_ticks)
+            )
+            if integer_ticks:
+                ax.ticklabel_format(style="plain", axis="x")
+            _mark_panel(
+                ax,
+                r,
+                q,
+                row,
+                col,
+                len(values),
+                None,
+                show_count=False,
+                original_r=original_r,
+                original_q=original_q,
+            )
+            if row == len(q_values) - 1:
+                ax.set_xlabel(x_label)
+            _report_panel_progress(
+                plot_name,
+                row,
+                col,
+                len(q_values),
+                len(r_values),
+                r,
+                q,
+                show_progress,
+            )
+
+    fig.legend(
+        handles=[
+            Line2D(
+                [0],
+                [0],
+                color=RED,
+                lw=1.2,
+                label=reference_label,
+            )
+        ],
+        loc="upper center",
+        frameon=False,
+        bbox_to_anchor=(0.5, 0.975),
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    _save(fig, output_path, dpi)
+    return fig
+
+
+def plot_sample_size_boxplot_grid(
+    configurations,
+    results,
+    params,
+    *,
+    output_path=None,
+    dpi=300,
+    show_progress=False,
+):
+    """Supplementary q-by-r boxplots of realized sample size."""
+
+    def reference_for(config):
+        return int(np.ceil(config.n_min))
+
+    return _plot_boxplot_grid(
+        configurations,
+        results,
+        "n",
+        reference_for,
+        r"$n$",
+        r"$n_{\min}$",
+        "Supplementary sample-size boxplots",
+        output_path=output_path,
+        dpi=dpi,
+        integer_ticks=True,
+        show_progress=show_progress,
+    )
+
+
+def plot_allocation_boxplot_grid(
+    configurations,
+    results,
+    *,
+    output_path=None,
+    dpi=300,
+    show_progress=False,
+):
+    """Supplementary q-by-r boxplots of realized sample allocation."""
+    return _plot_boxplot_grid(
+        configurations,
+        results,
+        "ratio",
+        lambda config: config.lambda_opt,
+        r"$n_1/n_2$",
+        r"$\lambda_{\mathrm{opt}}$",
+        "Supplementary allocation boxplots",
+        output_path=output_path,
+        dpi=dpi,
+        show_progress=show_progress,
+    )
+
+
+def _plot_ratio_heatmap(
+    configurations,
+    summary,
+    metric,
+    colorbar_label,
+    *,
+    output_path=None,
+    dpi=300,
+):
+    matrix = _q_by_r_matrix(summary, configurations, metric)
+    r_values, q_values = _grid_values(configurations)
+    original_r, original_q = _original_map_values(configurations)
+    display_matrix = matrix.copy()
+    display_matrix.index = [
+        _percent_label(value) for value in q_values
+    ]
+    display_matrix.columns = [
+        _percent_label(value) for value in r_values
+    ]
+
+    fig, ax = plt.subplots(figsize=(7.5, 9))
+    finite = matrix.to_numpy(dtype=float)
+    finite = finite[np.isfinite(finite)]
+    if finite.size:
+        span = max(float(np.max(np.abs(finite - 1))), 0.05)
+        sns.heatmap(
+            display_matrix,
+            mask=display_matrix.isna(),
+            annot=True,
+            fmt=".2f",
+            cmap="vlag",
+            vmin=1 - span,
+            vmax=1 + span,
+            center=1,
+            linewidths=0.5,
+            square=True,
+            ax=ax,
+            cbar_kws={
+                "label": colorbar_label,
+                "shrink": 0.8,
+            },
+        )
+    else:
+        ax.set_xlim(0, len(r_values))
+        ax.set_ylim(len(q_values), 0)
+        ax.set_xticks(
+            np.arange(len(r_values)) + 0.5,
+            display_matrix.columns,
+        )
+        ax.set_yticks(
+            np.arange(len(q_values)) + 0.5,
+            display_matrix.index,
+        )
+        ax.text(
+            0.5,
+            0.5,
+            "No data",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+        )
+
+    ax.xaxis.tick_top()
+    ax.xaxis.set_label_position("top")
+    ax.set_xlabel(r"$r$")
+    ax.set_ylabel(r"$q$")
+    ax.tick_params(axis="both", length=0)
+    _bold_original_tick(ax.get_xticklabels(), original_r)
+    _bold_original_tick(ax.get_yticklabels(), original_q)
+    fig.tight_layout()
+    _save(fig, output_path, dpi)
+    return fig
+
+
+def plot_sample_size_bound_ratio_heatmap(
+    configurations,
+    results,
+    params,
+    *,
+    output_path=None,
+    dpi=300,
+):
+    """Heatmap of median realized n divided by rounded-up n_min."""
+    summary = supplementary_summary_table(
+        configurations,
+        results,
+        params,
+        stopping_tolerance=params["eps"],
+    )
+    figure = _plot_ratio_heatmap(
+        configurations,
+        summary,
+        "median_n_over_n_min",
+        r"median realized sample size / $n_{\min}$",
+        output_path=output_path,
+        dpi=dpi,
+    )
+    return figure, summary
+
+
+def plot_allocation_ratio_heatmap(
+    configurations,
+    results,
+    params,
+    *,
+    output_path=None,
+    dpi=300,
+):
+    """Heatmap of median realized allocation divided by lambda_opt."""
+    summary = supplementary_summary_table(
+        configurations,
+        results,
+        params,
+        stopping_tolerance=params["eps"],
+    )
+    figure = _plot_ratio_heatmap(
+        configurations,
+        summary,
+        "median_allocation_over_lambda_opt",
+        r"median realized allocation / $\lambda_{\mathrm{opt}}$",
+        output_path=output_path,
+        dpi=dpi,
+    )
+    return figure, summary

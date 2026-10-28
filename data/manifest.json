@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "summary_version": 1,
+  "sha256": {
+    "simulations/map_params.json": "6d98d6cda02fea96a7823f64f79ea357f359d713182eeeca2a419c64acc20f05",
+    "simulations/map_params_grid.json": "b09c3a5394e78abcd8f03e91d54094d007f1b9a2f63722707cbb154c8331800f",
+    "data/published_summaries/q=0.05,r=0.001,replications=all,steps=all.npz": "abb8248c5104ef631230ce7eb58d492784bd489eede30cfd593af04b38b7f874",
+    "data/published_summaries/q=0.05,r=0.0025,replications=all,steps=all.npz": "fef6af5eda90b49bb6e1c1c9de29ff057498e45db085b71c81fe3d1c4e1b9100",
+    "data/published_summaries/q=0.05,r=0.008102046062972126,replications=all,steps=all.npz": "23bc50d03dcc121dd84567c834a60ec5bdd412ad49b1f0e2ac491bccb4590f06",
+    "data/published_summaries/q=0.05,r=0.01,replications=all,steps=all.npz": "825cc950948d0d4f5ca3ecbc99f2b12a01e4b763d5f3d6ae3eeec106549b06a0",
+    "data/published_summaries/q=0.05,r=0.025,replications=all,steps=all.npz": "a62c3ee18e428a8085edbba4628375247d7ebd2c821c2cd980096d3fc36ac388",
+    "data/published_summaries/q=0.1,r=0.001,replications=all,steps=all.npz": "7cf3547a0577875963cbfea110a7c01e68dff4c361bac7be1a0537754a1dc0e6",
+    "data/published_summaries/q=0.1,r=0.0025,replications=all,steps=all.npz": "fda49e6b83cb9efcdea90db694825c1abc34074056bd5c39d0faa9fe7b0363a1",
+    "data/published_summaries/q=0.1,r=0.008102046062972126,replications=all,steps=all.npz": "26c89de732a37af3ac876081bfc73e0728e89e9f3ce57e060023069594ae6a32",
+    "data/published_summaries/q=0.1,r=0.01,replications=all,steps=all.npz": "7d7198d56868e3ce35599dd901c5506b125443bfb2b8db91b7261d34321edccd",
+    "data/published_summaries/q=0.1,r=0.025,replications=all,steps=all.npz": "bac9425c77168b39c72fcc1dcee62c4250646c6a3ccd785b1b38356748e36fd2",
+    "data/published_summaries/q=0.25,r=0.001,replications=all,steps=all.npz": "b3508850af0e613272e9787ec52ad250379a7623022a5172c78f31b085c50fca",
+    "data/published_summaries/q=0.25,r=0.0025,replications=all,steps=all.npz": "59764a3b37d7c45f878570a37e4fda69a350cb77cd8b1daf8ebd2acb6f63932b",
+    "data/published_summaries/q=0.25,r=0.008102046062972126,replications=all,steps=all.npz": "b9dc21cd61ae95c8c93a35b1a16bcbaebf316e02726ad79d98c9ecb5b5d50561",
+    "data/published_summaries/q=0.25,r=0.01,replications=all,steps=all.npz": "534297b1c93bba8594cba77c5dedd285d01490b2adf77e115da8af47af9dd177",
+    "data/published_summaries/q=0.25,r=0.025,replications=all,steps=all.npz": "7848472ab6a03fd8ec2103da1de2b99c66fbbbddf4da76826007dc42687ecb2f",
+    "data/published_summaries/q=0.5,r=0.001,replications=all,steps=all.npz": "81a08a5b5b4d444baa9ce60f0a08549254ce13233b4ea5c47c6ad289eca21183",
+    "data/published_summaries/q=0.5,r=0.0025,replications=all,steps=all.npz": "42bb244e16061e340d74c17d435c95de45994381ecbfe91cf7c954ff90263b7d",
+    "data/published_summaries/q=0.5,r=0.008102046062972126,replications=all,steps=all.npz": "ff17f217f0b5a92f44f91a15442323f718426614c338954d9968c9e981fe8682",
+    "data/published_summaries/q=0.5,r=0.01,replications=all,steps=all.npz": "f058848e88eaeffd73fc237ffedf7a9fae66d9bb6e52c69aad9d438c31e38945",
+    "data/published_summaries/q=0.5,r=0.025,replications=all,steps=all.npz": "bc118c6f7ef5d05aa65071b620415a4496d17497bc0bd4e9c501ace5c166dcd4",
+    "data/published_summaries/q=0.5794698840965228,r=0.001,replications=all,steps=all.npz": "c1cc6415235e3218f06708e9dba2d14cca11be7e9909d38b08ea2afc050c3d3e",
+    "data/published_summaries/q=0.5794698840965228,r=0.0025,replications=all,steps=all.npz": "216d696915a4ee183fdfdb9c634470d103e0ca8f75d9538156e4a4d6bf56c5d8",
+    "data/published_summaries/q=0.5794698840965228,r=0.008102046062972126,replications=all,steps=all.npz": "574d8e7aa6c7168c425e802836c6e9aedba23139e0e7a132d86d8e6778523424",
+    "data/published_summaries/q=0.5794698840965228,r=0.01,replications=all,steps=all.npz": "a8fa0a9e0c46967190313314c9e091d1ee7cc624ee72f4755de8a3ee2a15e96a",
+    "data/published_summaries/q=0.5794698840965228,r=0.025,replications=all,steps=all.npz": "a51b1c993bc38c26db87af1c5a17db2bbe5a5023ca2c6d33d24b63c896c27809",
+    "data/published_summaries/q=1.0,r=0.001,replications=all,steps=all.npz": "474685d22b5c3a58c0b35472fef9b0855cf5dbbf748341650e3a8b799a4ad703",
+    "data/published_summaries/q=1.0,r=0.0025,replications=all,steps=all.npz": "57068d9bbd7bd410b251cc8cbda4616f22d85c9d9f5cd981c5892682e7a45de4",
+    "data/published_summaries/q=1.0,r=0.008102046062972126,replications=all,steps=all.npz": "620f927f954fab4e6a3df4fbf8e7a915b3ea29c9ebd66e7f34ff01eb0d0d2fda",
+    "data/published_summaries/q=1.0,r=0.01,replications=all,steps=all.npz": "80de73e497ec769d56db518a5a81ac521659a34f34237b5dd5710fe19279671c",
+    "data/published_summaries/q=1.0,r=0.025,replications=all,steps=all.npz": "a3ba3400097f4df4d37c38b19859bc729c2aa2835ec5b0d718f510a0e8aceae7",
+    "data/published_summaries/q=2.0,r=0.001,replications=all,steps=all.npz": "8327bfe41662041fea5db1e5b19de999f47a76961ccfcd314465d4e4550b67dd",
+    "data/published_summaries/q=2.0,r=0.0025,replications=all,steps=all.npz": "5b34ca4add4f8c10ffdf95fe94280a2ea26d74185ef3a0ed0655a9c37c8ee5f3",
+    "data/published_summaries/q=2.0,r=0.008102046062972126,replications=all,steps=all.npz": "a99a6ae28b7be745af60a72a4ded3c1daf648bedab88b04cb6805a155b64a6b9",
+    "data/published_summaries/q=2.0,r=0.01,replications=all,steps=all.npz": "4c404e2e412b00075a5a5ccc7b6882114be9f313d74f32d8cd41ad8b4c2e73f5",
+    "data/published_summaries/q=2.0,r=0.025,replications=all,steps=all.npz": "94c009ab4f45a05ae0934039c718a967e97c4fcb7478b12095f97e06fb6c200d"
+  },
+  "outputs": {
+    "visualizations/figure_1.ipynb": [
+      "outputs/figures/figure_1.png"
+    ],
+    "visualizations/figure_2_S1_S2.ipynb": [
+      "outputs/figures/figure_2.png",
+      "outputs/figures/figure_S1.png",
+      "outputs/figures/figure_S2.png"
+    ],
+    "visualizations/figure_3.ipynb": [
+      "outputs/figures/figure_3.png"
+    ],
+    "visualizations/figure_4.ipynb": [
+      "outputs/figures/figure_4.png"
+    ],
+    "visualizations/figure_5.ipynb": [
+      "outputs/figures/figure_5.png"
+    ],
+    "visualizations/tables_S2_S4.ipynb": [
+      "outputs/tables/table_S2.csv",
+      "outputs/tables/table_S3.csv",
+      "outputs/tables/table_S4.csv"
+    ]
+  }
+}

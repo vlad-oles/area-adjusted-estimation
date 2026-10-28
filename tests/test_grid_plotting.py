@@ -1,5 +1,8 @@
+import gzip
 import io
 import json
+import lzma
+import os
 from contextlib import redirect_stdout
 from pathlib import Path
 import sys
@@ -12,6 +15,8 @@ from unittest import mock
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize_scalar
+from scipy.stats import norm
 
 
 VISUALIZATIONS_DIR = Path(__file__).resolve().parents[1] / "visualizations"
@@ -67,6 +72,206 @@ class GridPlottingArchiveTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def _write_xz_archive(self, path=None):
+        path = path or self.archive_path.with_suffix(".xz")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(lzma.compress(gzip.decompress(self.archive_path.read_bytes())))
+        return path
+
+    def test_xz_and_gzip_have_equal_results_without_extraction(self):
+        gzip_result = grid_plotting.load_configuration(
+            self.config,
+            self.root / "gzip-cache",
+            source_mode="archive",
+            max_steps_before_stop=2,
+        )
+        xz_path = self._write_xz_archive()
+        for mode in ("auto", "archive"):
+            with self.subTest(mode=mode), mock.patch.object(
+                grid_plotting.tarfile,
+                "open",
+                wraps=tarfile.open,
+            ) as archive_open, mock.patch.object(
+                tarfile.TarFile, "extract", side_effect=AssertionError("extraction")
+            ), mock.patch.object(
+                tarfile.TarFile, "extractall", side_effect=AssertionError("extraction")
+            ):
+                result = grid_plotting.load_configuration(
+                    self.config,
+                    self.root / f"xz-{mode}-cache",
+                    source_mode=mode,
+                    max_steps_before_stop=2,
+                )
+                archive_open.assert_called_once_with(xz_path, mode="r|*")
+                for key, expected in gzip_result.items():
+                    np.testing.assert_equal(result[key], expected, err_msg=key)
+
+    def test_stale_gzip_path_and_implicit_path_resolve_xz(self):
+        xz_path = self._write_xz_archive()
+        self.archive_path.unlink()
+        config = SimpleNamespace(**vars(self.config))
+        for explicit_path in (self.archive_path, xz_path, None):
+            with self.subTest(explicit_path=explicit_path):
+                config.archive_path = explicit_path
+                self.assertEqual(
+                    grid_plotting._choose_source(config, "archive"),
+                    ("archive", xz_path),
+                )
+                result = grid_plotting.load_configuration(
+                    config,
+                    self.root / "stale-config-cache",
+                    source_mode="archive",
+                    refresh_cache=True,
+                )
+                np.testing.assert_array_equal(result["replications"], [7, 2])
+
+    def test_missing_xz_path_falls_back_to_gzip(self):
+        config = SimpleNamespace(**vars(self.config))
+        config.archive_path = self.archive_path.with_suffix(".xz")
+        for mode in ("auto", "archive"):
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    grid_plotting._choose_source(config, mode),
+                    ("archive", self.archive_path),
+                )
+
+    def test_incomplete_xz_archive_is_not_selected(self):
+        partial = Path(f"{self.archive_path.with_suffix('.xz')}.partial")
+        self._write_xz_archive(partial)
+        self.assertEqual(
+            grid_plotting._choose_source(self.config, "archive"),
+            ("archive", self.archive_path),
+        )
+        self.archive_path.unlink()
+        self.assertEqual(
+            grid_plotting._choose_source(self.config, "auto"),
+            ("directory", self.sim_dir),
+        )
+        with self.assertWarnsRegex(UserWarning, "Missing simulation archive"):
+            result = grid_plotting.load_configuration(
+                self.config, self.root / "partial-cache", source_mode="archive"
+            )
+        self.assertEqual(result["source_count"], 0)
+
+    def test_xz_conversion_invalidates_cache_even_with_preserved_timestamp(self):
+        cache_dir = self.root / "conversion-cache"
+        original = grid_plotting.load_configuration(
+            self.config, cache_dir, source_mode="archive"
+        )
+        old_stat = self.archive_path.stat()
+        xz_path = self._write_xz_archive()
+        os.utime(xz_path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+        self.assertNotEqual(xz_path.stat().st_size, old_stat.st_size)
+        self.archive_path.unlink()
+        with mock.patch.object(
+            grid_plotting.tarfile, "open", wraps=tarfile.open
+        ) as archive_open:
+            converted = grid_plotting.load_configuration(
+                self.config, cache_dir, source_mode="archive"
+            )
+        archive_open.assert_called_once_with(xz_path, mode="r|*")
+        self.assertFalse(converted["cache_hit"])
+        np.testing.assert_array_equal(converted["n"], original["n"])
+        with mock.patch.object(
+            grid_plotting.tarfile, "open", side_effect=AssertionError("cache miss")
+        ):
+            cached = grid_plotting.load_configuration(
+                self.config, cache_dir, source_mode="archive"
+            )
+        self.assertTrue(cached["cache_hit"])
+
+    def test_corrupt_xz_warns_and_does_not_create_cache(self):
+        xz_path = self._write_xz_archive()
+        payload = bytearray(xz_path.read_bytes())
+        payload[32] ^= 0xFF
+        xz_path.write_bytes(payload)
+        cache_dir = self.root / "corrupt-xz-cache"
+        with self.assertWarnsRegex(UserWarning, "Stopped reading"):
+            result = grid_plotting.load_configuration(
+                self.config, cache_dir, source_mode="archive"
+            )
+        self.assertEqual(len(result["replications"]), 0)
+        self.assertFalse(any(cache_dir.rglob("*.npz")))
+
+    def test_lzma_error_warns_and_does_not_create_cache(self):
+        self._write_xz_archive()
+        cache_dir = self.root / "lzma-error-cache"
+        with mock.patch.object(
+            grid_plotting.tarfile, "open", side_effect=lzma.LZMAError("corrupt XZ")
+        ), self.assertWarnsRegex(UserWarning, "Stopped reading.*corrupt XZ"):
+            grid_plotting.load_configuration(
+                self.config, cache_dir, source_mode="archive"
+            )
+        self.assertFalse(any(cache_dir.rglob("*.npz")))
+
+    def test_xz_preference_preserves_current_and_legacy_source_priority(self):
+        config = self._config_with_legacy_sources()
+        legacy_xz = self._write_xz_archive()
+        self.assertEqual(
+            grid_plotting._choose_source(config, "archive"),
+            ("archive", legacy_xz),
+        )
+        config.sim_dir.mkdir()
+        self.assertEqual(
+            grid_plotting._choose_source(config, "auto"),
+            ("directory", config.sim_dir),
+        )
+        config.archive_path.write_bytes(self.archive_path.read_bytes())
+        self.assertEqual(
+            grid_plotting._choose_source(config, "auto"),
+            ("archive", config.archive_path),
+        )
+        current_xz = self._write_xz_archive(config.archive_path.with_suffix(".xz"))
+        for mode in ("auto", "archive"):
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    grid_plotting._choose_source(config, mode),
+                    ("archive", current_xz),
+                )
+        self.assertEqual(
+            grid_plotting._choose_source(config, "directory"),
+            ("directory", config.sim_dir),
+        )
+
+    def test_grid_discovery_finds_current_and_legacy_xz_archives(self):
+        params = {
+            "eps": 0.1, "alpha": 0.05, "N1dot": 10, "N2dot": 90,
+            "p1": 0.1, "p2": 0.02, "px_per_km2": 1,
+        }
+        for legacy in (False, True):
+            for location in ("grid", "root", "explicit"):
+                with self.subTest(legacy=legacy, location=location):
+                    root = self.root / f"discovery-{legacy}-{location}"
+                    root.mkdir()
+                    (root / "grid").mkdir()
+                    (root / "map_params.json").write_text(json.dumps(params))
+                    (root / "map_params_grid.json").write_text(
+                        json.dumps({"r": [0.1], "q": [0.2]})
+                    )
+                    data_dir = root / "custom" if location == "explicit" else None
+                    _, _, configurations = grid_plotting.build_configurations(
+                        root, data_dir=data_dir
+                    )
+                    config = next(configurations.itertuples(index=False))
+                    field = "legacy_archive_path" if legacy else "archive_path"
+                    target = getattr(config, field).with_suffix(".xz")
+                    if location == "root":
+                        target = root / target.name
+                    self._write_xz_archive(target)
+                    _, _, configurations = grid_plotting.build_configurations(
+                        root, data_dir=data_dir
+                    )
+                    config = next(configurations.itertuples(index=False))
+                    self.assertEqual(getattr(config, field), target)
+                    self.assertEqual(
+                        grid_plotting._choose_source(config, "auto"),
+                        ("archive", target),
+                    )
+                    result = grid_plotting.load_configuration(
+                        config, root / "cache", source_mode="archive"
+                    )
+                    np.testing.assert_array_equal(result["replications"], [7, 2])
 
     def test_archive_and_nested_directory_have_equal_full_results(self):
         archive = grid_plotting.load_configuration(
@@ -441,6 +646,9 @@ class GridPlottingArchiveTests(unittest.TestCase):
         self.assertEqual(len(configurations), 35)
         self.assertEqual(r_values, expected_grid["r"])
         self.assertEqual(q_values, expected_grid["q"])
+        self.assertTrue(
+            np.issubdtype(configurations["n_min"].dtype, np.integer)
+        )
         self.assertAlmostEqual(
             configurations.attrs["original_r"], expected_grid["r"][2]
         )
@@ -469,6 +677,375 @@ class GridPlottingArchiveTests(unittest.TestCase):
             & np.isclose(configurations["q"], configurations.attrs["original_q"])
         ].iloc[0]
         self.assertAlmostEqual(original.p2, params["p2"], places=9)
+
+    def test_a_priori_sample_size_bound_for_manuscript_grid(self):
+        r_values = [
+            0.001,
+            0.0025,
+            0.008102046062972126,
+            0.01,
+            0.025,
+        ]
+        bounds = [
+            grid_plotting.a_priori_sample_size_bound(r, 0.1, 0.05)
+            for r in r_values
+        ]
+        self.assertEqual(bounds, [200567, 82166, 26629, 21828, 9306])
+
+    def test_a_priori_sample_size_bound_matches_numerical_maximum(self):
+        eps, alpha = 0.1, 0.05
+        z = norm.ppf(1 - alpha / 2)
+        for r in (0.001, 0.008102046062972126, 0.025):
+            for p1_upper in (0.2, 0.5, 0.8):
+                with self.subTest(r=r, p1_upper=p1_upper):
+                    def required_sample_size(p2):
+                        numerator = (
+                            r * np.sqrt(p1_upper * (1 - p1_upper))
+                            + (1 - r) * np.sqrt(p2 * (1 - p2))
+                        )
+                        denominator = r * (1 - p1_upper) + (1 - r) * p2
+                        return (z / eps * numerator / denominator) ** 2
+
+                    p2_upper = 2 * r / (1 - r)
+                    optimum = minimize_scalar(
+                        lambda p2: -required_sample_size(p2),
+                        bounds=(0, p2_upper),
+                        method="bounded",
+                        options={"xatol": 1e-14},
+                    )
+                    self.assertTrue(optimum.success)
+                    maximum = max(
+                        -optimum.fun,
+                        required_sample_size(0),
+                        required_sample_size(p2_upper),
+                    )
+                    self.assertEqual(
+                        grid_plotting.a_priori_sample_size_bound(
+                            r, eps, alpha, p1_upper=p1_upper
+                        ),
+                        int(np.ceil(maximum)),
+                    )
+
+    def test_text_grid_tables_use_q_rows_and_r_columns(self):
+        configurations = pd.DataFrame(
+            [
+                {"r": 0.2, "q": 0.3, "lambda_opt": 0.5, "n_min": 12.5},
+                {"r": 0.2, "q": 0.1, "lambda_opt": 0.5, "n_min": 20.0},
+                {"r": 0.1, "q": 0.3, "lambda_opt": 0.25, "n_min": 10.0},
+                {"r": 0.1, "q": 0.1, "lambda_opt": 0.25, "n_min": 25.0},
+            ]
+        )
+        common = {
+            "terminal_relative_error": np.asarray(
+                [0.05, np.float32(0.1), 0.2],
+                dtype=np.float32,
+            ),
+            "n": np.asarray([10, 20]),
+            "ratio": np.asarray([0.2, 0.3]),
+        }
+        results = {
+            (row.r, row.q): common
+            for row in configurations.itertuples(index=False)
+        }
+        results[(0.1, 0.1)] = {
+            "terminal_relative_error": np.asarray([], dtype=np.float32),
+            "n": np.asarray([]),
+            "ratio": np.asarray([]),
+        }
+
+        tables = grid_plotting.text_grid_tables(
+            configurations,
+            results,
+            {"eps": 0.1, "alpha": 0.05},
+            stopping_tolerance=0.1,
+        )
+
+        self.assertEqual(tables["relative_error"].shape, (2, 2))
+        self.assertEqual(
+            tables["relative_error"].index.tolist(),
+            ["q=30%", "q=10%"],
+        )
+        self.assertEqual(
+            tables["relative_error"].columns.tolist(),
+            ["r=20%", "r=10%"],
+        )
+        self.assertEqual(
+            tables["relative_error"].loc["q=30%", "r=20%"],
+            "0.1900 | 2/3 | 66.7%",
+        )
+        self.assertEqual(
+            tables["sample_size"].loc["q=30%", "r=20%"],
+            "13 | 15 | 1.154",
+        )
+        self.assertEqual(
+            tables["sample_size"].loc["q=10%", "r=20%"],
+            "20 | 15 | 0.750",
+        )
+        self.assertEqual(
+            tables["allocation"].loc["q=30%", "r=20%"],
+            "0.5000 | 0.2500 | 0.500",
+        )
+        self.assertEqual(
+            tables["relative_error"].loc["q=10%", "r=10%"],
+            "NA | 0/0 | NA",
+        )
+        self.assertEqual(
+            tables["sample_size"].loc["q=10%", "r=10%"],
+            "25 | NA | NA",
+        )
+        self.assertEqual(
+            tables["allocation"].loc["q=10%", "r=10%"],
+            "0.2500 | NA | NA",
+        )
+
+
+    def test_supplementary_summary_uses_requested_ratios(self):
+        n_min = 13
+        configurations = pd.DataFrame(
+            [{"r": 0.1, "q": 0.2, "lambda_opt": 0.5, "n_min": 12.5}]
+        )
+        results = {
+            (0.1, 0.2): {
+                "terminal_relative_error": np.asarray(
+                    [0.05, np.float32(0.1), 0.2],
+                    dtype=np.float32,
+                ),
+                "n": np.asarray([12, 14]),
+                "ratio": np.asarray([0.4, 0.6]),
+            }
+        }
+
+        summary = grid_plotting.supplementary_summary_table(
+            configurations,
+            results,
+            {"eps": 0.1, "alpha": 0.05},
+            stopping_tolerance=0.1,
+        )
+
+        self.assertAlmostEqual(
+            summary.loc[0, "q95_stopping_relative_error"],
+            0.19,
+            places=6,
+        )
+        self.assertAlmostEqual(
+            summary.loc[0, "percent_within_stopping_tolerance"],
+            200 / 3,
+        )
+        self.assertEqual(summary.loc[0, "count_within_stopping_tolerance"], 2)
+        self.assertEqual(summary.loc[0, "stopping_error_replications"], 3)
+        self.assertEqual(summary.loc[0, "n_min"], n_min)
+        self.assertEqual(summary.loc[0, "median_n"], n_min)
+        self.assertEqual(
+            summary.loc[0, "median_n_over_n_min"],
+            1,
+        )
+        self.assertEqual(summary.loc[0, "median_allocation_ratio"], 0.5)
+        self.assertEqual(
+            summary.loc[0, "median_allocation_over_lambda_opt"],
+            1,
+        )
+
+    def test_stopping_counts_include_target_and_exclude_next_float32(self):
+        configurations = pd.DataFrame(
+            [{"r": 0.1, "q": 0.2, "lambda_opt": 0.5, "n_min": 12.5}]
+        )
+        threshold = np.float32(0.1)
+        errors = np.asarray(
+            [threshold, np.nextafter(threshold, np.float32(np.inf))],
+            dtype=np.float32,
+        )
+        results = {
+            (0.1, 0.2): {
+                "terminal_relative_error": errors,
+                "n": np.asarray([12, 14]),
+                "ratio": np.asarray([0.4, 0.6]),
+            }
+        }
+        params = {"eps": 0.1, "alpha": 0.05}
+
+        summary = grid_plotting.supplementary_summary_table(
+            configurations, results, params, stopping_tolerance=0.1,
+        )
+        tables = grid_plotting.text_grid_tables(
+            configurations, results, params, stopping_tolerance=0.1,
+        )
+
+        self.assertEqual(summary.loc[0, "count_within_stopping_tolerance"], 1)
+        self.assertEqual(summary.loc[0, "stopping_error_replications"], 2)
+        self.assertEqual(summary.loc[0, "percent_within_stopping_tolerance"], 50)
+        self.assertEqual(
+            tables["relative_error"].loc["q=20%", "r=10%"],
+            "0.1000 | 1/2 | 50.0%",
+        )
+
+    def test_stopping_summary_reports_empty_counts_without_percentage(self):
+        configurations = pd.DataFrame([vars(self.config)])
+        results = {
+            (self.config.r, self.config.q): grid_plotting._empty_result(
+                self.config
+            )
+        }
+
+        summary = grid_plotting.supplementary_summary_table(
+            configurations,
+            results,
+            {"eps": 0.1, "alpha": 0.05},
+            stopping_tolerance=0.1,
+        )
+
+        self.assertEqual(summary.loc[0, "count_within_stopping_tolerance"], 0)
+        self.assertEqual(summary.loc[0, "stopping_error_replications"], 0)
+        self.assertTrue(
+            np.isnan(summary.loc[0, "percent_within_stopping_tolerance"])
+        )
+        self.assertTrue(
+            np.isnan(summary.loc[0, "q95_stopping_relative_error"])
+        )
+
+    def test_supplementary_plots_render_split_scales_and_references(self):
+        n_min = 13
+        configurations = pd.DataFrame(
+            [{"r": 0.1, "q": 0.2, "lambda_opt": 0.5, "n_min": 12.5}]
+        )
+        configurations.attrs["original_r"] = 0.1
+        configurations.attrs["original_q"] = 0.2
+        results = {
+            (0.1, 0.2): {
+                "terminal_relative_error": np.asarray(
+                    [0.05, np.float32(0.1), 0.2],
+                    dtype=np.float32,
+                ),
+                "n": np.asarray([12, 14]),
+                "ratio": np.asarray([0.4, 0.6]),
+            }
+        }
+        params = {"eps": 0.1, "alpha": 0.05}
+        figures = []
+
+        try:
+            split, _ = grid_plotting.plot_stopping_summary_heatmap(
+                configurations,
+                results,
+                params,
+                stopping_tolerance=0.1,
+            )
+            figures.append(split)
+            sample_boxes = grid_plotting.plot_sample_size_boxplot_grid(
+                configurations,
+                results,
+                params,
+            )
+            figures.append(sample_boxes)
+            sample_ratio, _ = (
+                grid_plotting.plot_sample_size_bound_ratio_heatmap(
+                    configurations,
+                    results,
+                    params,
+                )
+            )
+            figures.append(sample_ratio)
+            allocation_boxes = (
+                grid_plotting.plot_allocation_boxplot_grid(
+                    configurations,
+                    results,
+                )
+            )
+            figures.append(allocation_boxes)
+            allocation_ratio, _ = (
+                grid_plotting.plot_allocation_ratio_heatmap(
+                    configurations,
+                    results,
+                    params,
+                )
+            )
+            figures.append(allocation_ratio)
+
+            split.canvas.draw()
+            split_axis = split.axes[0]
+            self.assertEqual(len(split.axes), 3)
+            self.assertEqual(len(split_axis.collections), 4)
+            coverage_collection = split_axis.collections[1]
+            self.assertIsInstance(
+                coverage_collection.norm,
+                grid_plotting.TwoSlopeNorm,
+            )
+            self.assertEqual(coverage_collection.norm.vcenter, 95)
+            self.assertAlmostEqual(coverage_collection.norm.vmin, 200 / 3)
+            self.assertEqual(coverage_collection.norm.vmax, 96)
+            np.testing.assert_allclose(
+                coverage_collection.cmap(
+                    coverage_collection.norm(95)
+                )[:3],
+                [1, 1, 1],
+            )
+            np.testing.assert_allclose(
+                coverage_collection.cmap(0.0)[:3],
+                grid_plotting.to_rgba("#762a83")[:3],
+            )
+            np.testing.assert_allclose(
+                coverage_collection.cmap(1.0)[:3],
+                grid_plotting.to_rgba("#1b7837")[:3],
+            )
+            self.assertEqual(
+                [text.get_text() for text in split_axis.texts],
+                ["0.190", "66.7%"],
+            )
+            self.assertIn("upper-left", split.axes[1].get_xlabel())
+            self.assertIn("lower-right", split.axes[2].get_xlabel())
+            self.assertEqual(
+                split_axis.get_xticklabels()[0].get_fontweight(),
+                "bold",
+            )
+            self.assertEqual(
+                split_axis.get_yticklabels()[0].get_fontweight(),
+                "bold",
+            )
+            self.assertEqual(split_axis.get_title(), "")
+
+            sample_axis = sample_boxes.axes[0]
+            sample_reference = [
+                line
+                for line in sample_axis.lines
+                if line.get_color() == grid_plotting.RED
+            ]
+            self.assertEqual(len(sample_reference), 1)
+            np.testing.assert_allclose(
+                sample_reference[0].get_xdata(),
+                [n_min, n_min],
+            )
+            self.assertNotIn("m=", "".join(
+                text.get_text() for text in sample_axis.texts
+            ))
+
+            allocation_axis = allocation_boxes.axes[0]
+            allocation_reference = [
+                line
+                for line in allocation_axis.lines
+                if line.get_color() == grid_plotting.RED
+            ]
+            self.assertEqual(len(allocation_reference), 1)
+            np.testing.assert_allclose(
+                allocation_reference[0].get_xdata(),
+                [0.5, 0.5],
+            )
+
+            self.assertIn(
+                "1.00",
+                [text.get_text() for text in sample_ratio.axes[0].texts],
+            )
+            self.assertIn(
+                "1.00",
+                [
+                    text.get_text()
+                    for text in allocation_ratio.axes[0].texts
+                ],
+            )
+            self.assertEqual(sample_ratio.axes[0].get_title(), "")
+            self.assertEqual(allocation_ratio.axes[0].get_title(), "")
+        finally:
+            for figure in figures:
+                plt.close(figure)
+
 
     def test_original_map_facet_labels_are_bold(self):
         original_r = 0.008102046062972126
@@ -653,8 +1230,8 @@ class GridPlottingArchiveTests(unittest.TestCase):
             short_axis, long_axis = figure.axes[:2]
             self.assertEqual(short_axis.get_title(), r"$r=10\%$")
             self.assertEqual(long_axis.get_title(), "")
-            self.assertEqual(short_axis.get_ylabel(), "$q=10\\%$\nrelative error")
-            self.assertEqual(long_axis.get_ylabel(), "$q=20\\%$\nrelative error")
+            self.assertEqual(short_axis.get_ylabel(), r"$q=10\%$")
+            self.assertEqual(long_axis.get_ylabel(), r"$q=20\%$")
             np.testing.assert_allclose(short_axis.get_xlim(), (1.0, 0.0))
             np.testing.assert_allclose(long_axis.get_xlim(), (4.0, 0.0))
             self.assertFalse(
@@ -696,7 +1273,10 @@ class GridPlottingArchiveTests(unittest.TestCase):
                         for text in panel_text
                     )
                 )
-            self.assertEqual(figure.texts, [])
+            self.assertEqual(
+                [text.get_text() for text in figure.texts],
+                ["# iterations until stopping", "relative error"],
+            )
         finally:
             plt.close(figure)
 

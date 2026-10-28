@@ -248,7 +248,8 @@ for ps, Ns, q, r in configurations:
         for basename in basenames
         for directory in [os.path.join(root_dir, 'grid'), root_dir]
     ]
-    if any(os.path.isfile(f'{directory}.tar.gz') for directory in source_dirs):
+    if any(os.path.isfile(f'{directory}{suffix}')
+           for directory in source_dirs for suffix in ('.tar.xz', '.tar.gz')):
         continue
     sim_dir = next((directory for directory in source_dirs if os.path.isdir(directory)), sim_dir)
     os.makedirs(sim_dir, exist_ok=True)
