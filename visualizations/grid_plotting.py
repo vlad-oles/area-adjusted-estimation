@@ -36,6 +36,10 @@ CYAN = "#00eeee"
 RED = "#ff0000"
 DARK = "#07051b"
 GREY = "#808080"
+DASHED_REFERENCE_STYLE = {
+    "linewidth": 1.2,
+    "linestyle": (0, (2, 2)),
+}
 RELATIVE_ERROR_BAND_LEVELS = np.asarray(
     [*np.linspace(0.0, 0.9, 10), 0.95, 1.0], dtype=np.float64
 )
@@ -751,7 +755,9 @@ def load_grid_results(
 
 def set_paper_style():
     """Apply the shared styling used by the paper's plotting notebooks."""
-    sns.set_context("paper")
+    sns.set_context(
+        "paper", rc={"axes.labelsize": 13, "xtick.labelsize": 11, "ytick.labelsize": 11}
+    )
     sns.set_style("darkgrid")
 
 
@@ -1218,17 +1224,18 @@ def _save(fig, output_path, dpi):
 
 
 def _label_panel_grid(fig, axes, x_label, y_label, *, top):
-    """Use moderately larger type and one pair of labels for the grid."""
+    """Apply shared grid lines, typography, and axis labels to Figures 3–5."""
+    label_size = plt.rcParams["axes.labelsize"]
     for row in axes:
         for col, ax in enumerate(row):
+            ax.title.set_fontsize(label_size)
+            ax.set_axisbelow("line")  # Above bands and bars, below reference lines.
+            ax.grid(True)
             ax.set_xlabel("")
             if col != 0:
                 ax.set_ylabel("")  # Clear the histogram's default count label.
-            ax.title.set_fontsize(12)
-            ax.yaxis.label.set_fontsize(12)
-            ax.tick_params(axis="both", labelsize=11)
-    shared_x = fig.supxlabel(x_label, fontsize=13, y=0.01)
-    shared_y = fig.supylabel(y_label, fontsize=13, x=0.008)
+    shared_x = fig.supxlabel(x_label, fontsize=label_size, y=0.01)
+    shared_y = fig.supylabel(y_label, fontsize=label_size, x=0.008)
     fig.tight_layout(rect=(0, 0, 1, top))
     shared_x.set_x(
         (axes[0, 0].get_position().x0 + axes[0, -1].get_position().x1) / 2
@@ -1300,6 +1307,7 @@ def plot_relative_error_grid(
     band_colors, band_color_map, band_color_norm = (
         _relative_error_band_style()
     )
+    q95_linewidth = 2.0
 
     fig, axes = plt.subplots(
         len(q_values),
@@ -1366,7 +1374,8 @@ def plot_relative_error_grid(
                         linewidth=0,
                         zorder=1,
                     )
-                ax.plot(x, curve, color=RED, lw=1.2, zorder=4)
+                # Keep the curve above the bands (1) and below the grid (1.5).
+                ax.plot(x, curve, color=RED, lw=q95_linewidth, zorder=1.25)
             else:
                 ax.text(
                     0.5,
@@ -1376,11 +1385,7 @@ def plot_relative_error_grid(
                     ha="center",
                     va="center",
                 )
-            ax.axhline(
-                eps, color="k", lw=0.8, ls=(0, (3, 2)), zorder=5
-            )
-            ax.set_axisbelow("line")  # Grid above filled bands, below the curves.
-            ax.grid(True)
+            ax.axhline(eps, color="white", zorder=5, **DASHED_REFERENCE_STYLE)
             ax.set_xlim(1, max(panel_history, 2))
             if panel_history > 1:
                 # Show both window endpoints without crowding nearby ticks.
@@ -1451,11 +1456,11 @@ def plot_relative_error_grid(
             for probability in RELATIVE_ERROR_BAND_LEVELS
         ]
     )
-    colorbar.ax.tick_params(length=0, labelsize=12)
+    colorbar.ax.tick_params(length=0)
     plt.setp(colorbar.ax.spines.values(), visible=False)
-    colorbar.ax.axvline(0.95, color=RED, lw=1.5)
+    colorbar.ax.axvline(0.95, color=RED, lw=q95_linewidth)
     colorbar.ax.set_title(
-        "relative error percentile", fontsize=13, pad=4
+        "relative error percentile", fontsize=plt.rcParams["axes.labelsize"], pad=4
     )
     tick_font = next(
         tick.get_fontproperties()
@@ -1529,13 +1534,7 @@ def plot_sample_size_grid(
                     edgecolor="k",
                     ax=ax,
                 )
-                ax.axvline(
-                    np.median(values),
-                    color="k",
-                    lw=1.2,
-                    ls=(0, (2, 2)),
-                    zorder=5,
-                )
+                ax.axvline(np.median(values), color="k", zorder=5, **DASHED_REFERENCE_STYLE)
             else:
                 ax.text(
                     0.5,
@@ -1576,10 +1575,9 @@ def plot_sample_size_grid(
             Line2D(
                 [0],
                 [0],
-                color="k",
-                lw=1.2,
-                ls=(0, (2, 2)),
                 label=r"median $n$",
+                color="k",
+                **DASHED_REFERENCE_STYLE,
             ),
             Line2D([0], [0], color=RED, lw=1.2, label=r"$n_{\min}$"),
         ],
@@ -1631,13 +1629,7 @@ def plot_allocation_ratio_grid(
                     edgecolor="k",
                     ax=ax,
                 )
-                ax.axvline(
-                    np.median(values),
-                    color="k",
-                    lw=1.2,
-                    ls=(0, (2, 2)),
-                    zorder=5,
-                )
+                ax.axvline(np.median(values), color="k", zorder=5, **DASHED_REFERENCE_STYLE)
             else:
                 ax.text(
                     0.5,
@@ -1672,10 +1664,9 @@ def plot_allocation_ratio_grid(
             Line2D(
                 [0],
                 [0],
-                color="k",
-                lw=1.2,
-                ls=(0, (2, 2)),
                 label=r"median $\lambda$",
+                color="k",
+                **DASHED_REFERENCE_STYLE,
             ),
             Line2D(
                 [0],
