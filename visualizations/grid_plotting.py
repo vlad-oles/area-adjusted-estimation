@@ -1265,7 +1265,7 @@ def plot_relative_error_grid(
     max_iterations_before_stop=None,
     show_progress=False,
 ):
-    """Plot 3: relative-error percentile bands in q-by-r facets."""
+    """Plot 3: number each panel's aligned window from one through stopping."""
     if max_iterations_before_stop is not None:
         try:
             max_iterations_before_stop = operator.index(
@@ -1349,7 +1349,8 @@ def plot_relative_error_grid(
                 )
             curve = curve[:panel_history]
             if curve.size:
-                x = np.arange(panel_history)
+                # The summaries store the stopping iteration first.
+                x = np.arange(panel_history, 0, -1)
                 for band, color in enumerate(band_colors):
                     lower = (
                         np.zeros(panel_history, dtype=np.float32)
@@ -1378,9 +1379,26 @@ def plot_relative_error_grid(
             ax.axhline(
                 eps, color="k", lw=0.8, ls=(0, (3, 2)), zorder=5
             )
-            ax.grid(True, color="white", lw=0.4, alpha=0.7, zorder=3)
-            ax.set_xlim(max(panel_history - 1, 1), 0)
-            ax.xaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            ax.set_axisbelow("line")  # Grid above filled bands, below the curves.
+            ax.grid(True)
+            ax.set_xlim(1, max(panel_history, 2))
+            if panel_history > 1:
+                # Show both window endpoints without crowding nearby ticks.
+                span = panel_history - 1
+                ticks = MaxNLocator(nbins=2, integer=True).tick_values(
+                    1, panel_history
+                )
+                interior = ticks[
+                    (ticks > 1 + 0.2 * span)
+                    & (ticks < panel_history - 0.2 * span)
+                ]
+                if interior.size:
+                    interior = interior[[
+                        np.argmin(np.abs(interior - (panel_history + 1) / 2))
+                    ]]
+                ax.set_xticks(np.r_[1, interior, panel_history])
+            else:
+                ax.set_xticks([1] if panel_history else [])
             _mark_panel(
                 ax,
                 r,
@@ -1406,7 +1424,7 @@ def plot_relative_error_grid(
 
     axes[0, 0].set_ylim(0, y_max)
     _label_panel_grid(
-        fig, axes, "# iterations until stopping", "relative error", top=0.86
+        fig, axes, "Iteration within aligned window", "relative error", top=0.86
     )
 
     grid_left = axes[0, 0].get_position().x0
@@ -1437,7 +1455,7 @@ def plot_relative_error_grid(
     plt.setp(colorbar.ax.spines.values(), visible=False)
     colorbar.ax.axvline(0.95, color=RED, lw=1.5)
     colorbar.ax.set_title(
-        "percentile of relative error", fontsize=13, pad=4
+        "relative error percentile", fontsize=13, pad=4
     )
     tick_font = next(
         tick.get_fontproperties()

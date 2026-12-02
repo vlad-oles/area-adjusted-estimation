@@ -1232,8 +1232,10 @@ class GridPlottingArchiveTests(unittest.TestCase):
             self.assertEqual(long_axis.get_title(), "")
             self.assertEqual(short_axis.get_ylabel(), r"$q=10\%$")
             self.assertEqual(long_axis.get_ylabel(), r"$q=20\%$")
-            np.testing.assert_allclose(short_axis.get_xlim(), (1.0, 0.0))
-            np.testing.assert_allclose(long_axis.get_xlim(), (4.0, 0.0))
+            np.testing.assert_allclose(short_axis.get_xlim(), (1, 2))
+            np.testing.assert_allclose(long_axis.get_xlim(), (1, 5))
+            np.testing.assert_array_equal(short_axis.get_xticks(), [1, 2])
+            np.testing.assert_array_equal(long_axis.get_xticks()[[0, -1]], [1, 5])
             self.assertFalse(
                 short_axis.get_shared_x_axes().joined(short_axis, long_axis)
             )
@@ -1248,8 +1250,10 @@ class GridPlottingArchiveTests(unittest.TestCase):
                 for line in long_axis.lines
                 if line.get_color() == grid_plotting.RED
             ]
-            self.assertEqual(len(short_red[0].get_xdata()), 2)
-            self.assertEqual(len(long_red[0].get_xdata()), 5)
+            for line, q in ((short_red[0], 0.1), (long_red[0], 0.2)):
+                history = results[(0.1, q)]["q95_relative_error"]
+                np.testing.assert_array_equal(line.get_xdata(), np.arange(len(history), 0, -1))
+                np.testing.assert_array_equal(line.get_ydata(), history)
             self.assertEqual(len(short_axis.collections), 11)
             self.assertEqual(len(long_axis.collections), 11)
             np.testing.assert_allclose(
@@ -1262,7 +1266,7 @@ class GridPlottingArchiveTests(unittest.TestCase):
             )
             self.assertEqual(
                 figure.axes[-1].get_title(),
-                "percentile of relative error",
+                "relative error percentile",
             )
             for axis in (short_axis, long_axis):
                 panel_text = [text.get_text() for text in axis.texts]
@@ -1275,7 +1279,7 @@ class GridPlottingArchiveTests(unittest.TestCase):
                 )
             self.assertEqual(
                 [text.get_text() for text in figure.texts],
-                ["# iterations until stopping", "relative error"],
+                ["Iteration within aligned window", "relative error"],
             )
         finally:
             plt.close(figure)
