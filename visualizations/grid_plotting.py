@@ -1229,7 +1229,7 @@ def _label_panel_grid(fig, axes, x_label, y_label, *, top):
     for row in axes:
         for col, ax in enumerate(row):
             ax.title.set_fontsize(label_size)
-            ax.set_axisbelow("line")  # Above bands and bars, below reference lines.
+            ax.set_axisbelow(True)
             ax.grid(True)
             ax.set_xlabel("")
             if col != 0:
@@ -1374,7 +1374,6 @@ def plot_relative_error_grid(
                         linewidth=0,
                         zorder=1,
                     )
-                # Keep the curve above the bands (1) and below the grid (1.5).
                 ax.plot(x, curve, color=RED, lw=q95_linewidth, zorder=1.25)
             else:
                 ax.text(
