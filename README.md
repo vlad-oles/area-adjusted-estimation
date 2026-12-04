@@ -4,10 +4,7 @@ Code and simulation summaries for reproducing the paper below, plus a command-li
 
 > Oles V, Boschetti L, Roy DP, Dykhovychnyi O, Tubiello F, Mollicone D "*Accounting for needles amongst the earth observation haystacks: accurate area estimation of rare classes*"
 
-The algorithm accounts for map misclassification by iteratively prompting the user to
-sample units from two strata defined by the mapped classes, collecting the resulting
-misclassification counts, and updating the estimated Class 1 area until the target
-precision is achieved.
+The algorithm uses reference labels from the two mapped classes to account for map misclassification when estimating the area of Class 1.
 
 ## How it works
 
@@ -17,12 +14,10 @@ $$\hat{N}_{\bullet 1} = \left(1 - \frac{x_1}{n_1}\right) N_{1\bullet} + \frac{x_
 
 where $x_1, x_2$ are misclassification counts from samples of size $n_1, n_2$ drawn from each stratum (i.e. mapped Class 1 and mapped Class 2, respectively).
 
-At each iteration the tool:
-1. Tells you how many units to sample from each class
-2. Asks you to label them and report misclassification counts
-3. Updates the area estimate and its credible interval
-4. Adaptively reallocates the next batch to minimise posterior variance
-5. Stops once the credible interval falls within the target precision bounds
+1. Sample one unit from mapped Class 1 and one from mapped Class 2. Enter the reference class of each unit when prompted.
+2. After both labels are entered, the tool calculates the area estimate and its credible interval. It stops if the entire interval lies within the target precision bounds.
+3. Otherwise, the tool selects the stratum for the next unit. It selects mapped Class 1 when the current sample-size ratio $n_1/n_2$ is below the target ratio calculated from the mapped areas and posterior mean misclassification rates. It selects mapped Class 2 otherwise, including ties.
+4. After each additional reference label, the tool updates the estimate and credible interval and checks the stopping criterion again.
 
 ## Requirements
 
@@ -58,19 +53,28 @@ The historical simulation-generating revision and seed scheme have not yet been 
 ### Work mode
 
 ```bash
-python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05 --batch 100
+python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05
 ```
 
-You will be prompted each iteration to label a batch of units and enter the misclassification counts.
-
-Press `Ctrl+C` at any time to stop early. If the program is interrupted, the current progress is automatically saved to a checkpoint file so the run can be resumed later.
+Press `Ctrl+C` to pause. To resume, run the same command and accept the checkpoint prompt.
 
 ### Simulation mode
 
 For testing, a random oracle can play the role of the human labeller:
 
 ```bash
-python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05 --batch 100 --simulate --true-p1 0.1 --true-p2 0.05
+python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05 --simulate --true-p1 0.1 --true-p2 0.05
+```
+
+With the default seed of 666, the final observation produces this output.
+
+```text
+After 2,428 observations (n₁ = 161, n₂ = 2,267):
+  Misclassifications: x₁ = 15, x₂ = 115
+  Class 1 area estimate: 9,353.3
+  95% credible interval: [8,503.1, 10,279.6]
+  Precision target: [8,503.0, 10,392.6]
+Precision target reached.
 ```
 
 ## Arguments
@@ -81,49 +85,21 @@ python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05 --batch 10
 | `--N2` | *(required)* | mapped unit count for Class 2 (background), N₂. |
 | `--delta` | `0.1` | relative error target, δ |
 | `--alpha` | `0.05` | significance level, α |
-| `--batch` | `100` | number of units to label per iteration, b |
 | `--simulate` | — | enable simulation mode |
 | `--true-p1` | `0.1` | true misclassification rate in mapped Class 1 (simulation only) |
 | `--true-p2` | `0.05` | true misclassification rate in mapped Class 2 (simulation only) |
 | `--seed` | `666` | random seed (simulation only) |
 
-Checkpoint files are automatically named using the run parameters, so restarting the program with the same arguments allows interrupted runs to be resumed.
-
-## Example output
-
-```
-╔════════════════════════════════════════════════════════════╗
-║  Class 1 Area Estimation via Adaptive Stratified Sampling  ║
-╚════════════════════════════════════════════════════════════╝
-  N₁. = 5,000   N₂. = 95,000   N = 100,000
-  δ = 0.1   α = 0.05   batch size b = 100
-
-...
-
-  ┌─ Iteration 23 Results ───────────────────────────────────
-  │  Total sample size     : n₁ = 263  n₂ = 2,037
-  │  Misclassifications    : x₁ = 20  x₂ = 87
-  │  Estimate N̂.₁          : 8,677.2
-  │  95% credible interval : [7,889.4,  9,594.8]
-  │  Precision target      : [7,888.4,  9,641.3]
-  │  Target achieved?      : ✓ YES — stopping.
-  └──────────────────────────────────────────────────
-
-══════════════════════════════════════════════════════════
-  FINAL ESTIMATE        : N̂.₁ = 8,677.2
-  95% credible interval : [7,889.4,  9,594.8]
-  Total sample size     : n₁ = 263  n₂ = 2,037  n = 2,300
-══════════════════════════════════════════════════════════
-```
-
 ## What to enter when prompted
 
-At each iteration you are asked to sample the specified number of units from each stratum and manually verify their true class labels:
+Draw a unit from the requested mapped class and determine its reference class, for example from high-resolution imagery or field data. Enter `1` if the reference label is the target class or `2` if it is the background class. The tool counts a misclassification whenever the reference class differs from the mapped class.
 
-- **Δx₁** — how many of the mapped Class 1 units are actually Class 2 (false positives)
-- **Δx₂** — how many of the mapped Class 2 units are actually Class 1 (false negatives)
+Here is how the interactive example starts when both initial reference labels agree with the map.
 
-In a remote sensing workflow these would typically be verified against high-resolution imagery or field data.
+```text
+Sample one unit from mapped Class 1. Enter its reference class [1/2]: 1
+Sample one unit from mapped Class 2. Enter its reference class [1/2]: 2
+```
 
 ## Precision criterion
 
@@ -135,25 +111,15 @@ i.e. the interval is entirely within δ relative precision of the point estimate
 
 ## Checkpointing and resuming runs
 
-The program automatically saves progress after each completed iteration to a checkpoint file.
-
-The checkpoint filename encodes the run parameters. For example:
-
-```
-N1=5000_N2=95000_delta=0.1_alpha=0.05_b=100.checkpoint.json
-```
-
-This allows long labeling sessions to be interrupted and resumed later.
-
-If you restart the program with the **same parameters**, it will detect the checkpoint file and ask whether to resume:
+The tool saves progress after each reference label, including the first one. Restart it with the same parameters to resume at the next observation. The checkpoint filename encodes the run parameters.
 
 ```
 Found interrupted run checkpoint:
-  N1=5000_N2=95000_delta=0.1_alpha=0.05_b=100.checkpoint.json  
-Resume from saved state? [y/n]
+  N1=5000_N2=95000_delta=0.1_alpha=0.05.checkpoint.json
+Resume from saved state? [y/n]:
 ```
 
-- `y` resumes the run from the last completed iteration.
+- `y` continues from the last saved observation.
 - `n` deletes the checkpoint and starts a new run.
 
 When the algorithm reaches the final estimate and exits normally, the checkpoint file is automatically deleted.

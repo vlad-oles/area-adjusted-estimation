@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """
-Batch-based Adaptive Stratified Sampling for Rare Class Area Estimation
-========================================================================
+Sequential stratified sampling for rare-class area estimation.
+
 Implements Algorithm 1 from:
-  "Adaptive area estimation via batch-based stratified sampling"
+  "Accounting for needles amongst the earth observation haystacks:
+   accurate area estimation of rare classes"
 
 Usage:
-    python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05 --batch 100
+    python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05
 
-The algorithm accounts for map misclassification by iteratively prompting the user to
-sample units from two strata defined by the mapped classes, collecting the resulting
-misclassification counts, and updating the estimated Class 1 area until the target
-precision is achieved.
+Label one unit from each mapped class, then one unit at a time from the
+selected class until the credible interval meets the precision target.
 """
 
 import argparse
 import sys
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import scipy
 import numpy as np
 
@@ -132,70 +132,35 @@ def optimal_lambda(x1, n1, x2, n2, N1, N2):
 # Interactive sampling prompt
 # ---------------------------------------------------------------------------
 
-def prompt_sample(n1_batch, n2_batch, iteration):
-    """
-    Instruct the user to sample units and report misclassification counts.
-    Returns (x1_batch, x2_batch).
-    """
-    print()
-    print("=" * 60)
-    print(f"  ITERATION {iteration}  —  Sampling Instructions")
-    print("=" * 60)
-    print("  Please sample and label the following units:")
-    if n1_batch > 0:
-        print(f"    • {n1_batch:>6} units from mapped Class 1  (sample size Δn₁)")
-    if n2_batch > 0:
-        print(f"    • {n2_batch:>6} units from mapped Class 2  (sample size Δn₂)")
-    print()
-    print("  After labelling, enter the batch misclassification counts:")
-    if n1_batch > 0:
-        print("    Δx₁ = number of mapped Class 1 units that are actually Class 2")
-    if n2_batch > 0:
-        print("    Δx₂ = number of mapped Class 2 units that are actually Class 1")
-    print("-" * 60)
-
-    if n1_batch > 0:
-        while True:
-            try:
-                x1_batch = int(input(f"  Enter Δx₁ (0–{n1_batch}): ").strip())
-                if not (0 <= x1_batch <= n1_batch):
-                    print(f"  ⚠ Δx₁ must be between 0 and {n1_batch}. Try again.")
-                    continue
-                break
-            except ValueError:
-                print("  ⚠  Please enter an integer.")
-    else:
-        x1_batch = 0
-
-    if n2_batch > 0:
-        while True:
-            try:
-                x2_batch = int(input(f"  Enter Δx₂ (0–{n2_batch}): ").strip())
-                if not (0 <= x2_batch <= n2_batch):
-                    print(f"  ⚠ Δx₂ must be between 0 and {n2_batch}. Try again.")
-                    continue
-                break
-            except ValueError:
-                print("  ⚠  Please enter an integer.")
-    else:
-        x2_batch = 0
-
-    return x1_batch, x2_batch
+def prompt_sample(stratum):
+    """Ask for the reference class of one unit from the selected stratum."""
+    while True:
+        label = input(f"Sample one unit from mapped Class {stratum}. Enter its reference class [1/2]: ").strip()
+        if label in {"1", "2"}:
+            return int(label)
+        print("Please enter 1 or 2 for the same unit.")
 
 
 # ---------------------------------------------------------------------------
 # Main algorithm  (Algorithm 1)
 # ---------------------------------------------------------------------------
 
-def checkpoint_path(N1, N2, delta, alpha, b, simulate, true_p1=None, true_p2=None, seed=None):
-    name = f"N1={N1}_N2={N2}_delta={delta}_alpha={alpha}_b={b}"
+def checkpoint_path(N1, N2, delta, alpha, simulate, true_p1=None, true_p2=None, seed=None):
+    name = f"N1={N1}_N2={N2}_delta={delta}_alpha={alpha}"
     if simulate:
         name += f"_simulate_p1={true_p1}_p2={true_p2}_seed={seed}"
     return Path(f"{name}.checkpoint.json")
 
 
 def save_checkpoint(path, state):
-    path.write_text(json.dumps(state, indent=2))
+    tmp = NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8")
+    temporary_path = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump(state, tmp)
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def load_checkpoint(path):
@@ -219,139 +184,75 @@ def maybe_resume_checkpoint(path):
             return None
 
         print("Please enter y or n.")
-        
-        
-def estimate_area(N1, N2, delta, alpha, b, simulate=None, checkpoint_file=None, resume_state=None):
-    """
-    ESTIMATEAREA(N1•, N2•, δ, α, b)
 
-    Parameters
-    ----------
-    N1, N2  : mapped areas (unit counts) for Class 1 and Class 2
-    delta   : relative precision target  (δ)
-    alpha   : credible-interval significance level  (α)
-    b       : batch size
-    simulate: optional callable(n1_batch, n2_batch) -> (x1, x2) for
-              simulation mode
-    """
-    N = N1 + N2
 
-    # Initialise accumulators
-    if resume_state is None:
-        n1_total, n2_total = 0, 0
-        x1_total,   x2_total = 0, 0
-        t = 0
-        history = []
+def estimate_area(N1, N2, delta, alpha, simulate=None, checkpoint_file=None,
+                  resume_state=None, *, record_history=True):
+    """Estimate Class 1 area. An optional simulator supplies a reference class per unit."""
+    state = resume_state if resume_state is not None else {}
+    n1 = state.get("n1_total", 0)
+    n2 = state.get("n2_total", 0)
+    x1 = state.get("x1_total", 0)
+    x2 = state.get("x2_total", 0)
+    history = list(state.get("history", ()))
 
-        # First batch allocated proportionally to mapped areas (line 5)
-        n1_batch = round(N1 / N * b)
-        n1_batch = max(0, min(n1_batch, b))
-        n2_batch = b - n1_batch
-    else:
-        n1_total = resume_state["n1_total"]
-        n2_total = resume_state["n2_total"]
-        x1_total = resume_state["x1_total"]
-        x2_total = resume_state["x2_total"]
-        t = resume_state["t"]
-        n1_batch = resume_state["n1_batch"]
-        n2_batch = resume_state["n2_batch"]
-        history = resume_state["history"]
-
-    print()
-    print("╔════════════════════════════════════════════════════════════╗")
-    print("║  Class 1 Area Estimation via Adaptive Stratified Sampling  ║")
-    print("╚════════════════════════════════════════════════════════════╝")
-    print(f"  N₁. = {N1:,}   N₂. = {N2:,}   N = {N:,}")
-    print(f"  δ = {delta}   α = {alpha}   batch size b = {b:,}")
-    print()
+    print("Class 1 Area Estimation via Adaptive Stratified Sampling")
+    print(f"  N₁ = {N1:,}   N₂ = {N2:,}   δ = {delta}   α = {alpha}")
 
     while True:
-        t += 1
-
-        # ── Sample and collect misclassification counts ──────────────────
-        if simulate is not None:
-            x1_batch, x2_batch = simulate(n1_batch, n2_batch)
-            print(
-                f"\n[Iter {t}] {x1_batch} of {n1_batch} sampled units from mapped Class 1 are misclassified; "
-                f"{x2_batch} of {n2_batch} sampled units from mapped Class 2 are misclassified")
+        if n1 == 0:
+            stratum = 1
+        elif n2 == 0:
+            stratum = 2
         else:
-            x1_batch, x2_batch = prompt_sample(n1_batch, n2_batch, t)
+            estimate = point_estimate(x1, n1, x2, n2, N1, N2)
+            lower, upper = credible_interval(x1, n1, x2, n2, N1, N2, alpha)
+            target_lower = estimate / (1 + delta)
+            target_upper = estimate / (1 - delta)
+            achieved = lower >= target_lower and upper <= target_upper
 
-        # ── Accumulate (lines 9–10) ──────────────────────────────────────
-        n1_total += n1_batch
-        n2_total += n2_batch
-        x1_total += x1_batch
-        x2_total += x2_batch
+            print(f"\nAfter {n1 + n2:,} observations (n₁ = {n1:,}, n₂ = {n2:,}):")
+            print(f"  Misclassifications: x₁ = {x1:,}, x₂ = {x2:,}")
+            print(f"  Class 1 area estimate: {estimate:,.1f}")
+            print(f"  {(1 - alpha) * 100:g}% credible interval: [{lower:,.1f}, {upper:,.1f}]")
+            print(f"  Precision target: [{target_lower:,.1f}, {target_upper:,.1f}]")
 
-        # ── Point estimate (line 11) ─────────────────────────────────────
-        Ndot1_hat = point_estimate(x1_total, n1_total, x2_total, n2_total, N1, N2)
+            if record_history:
+                history.append({
+                    "iteration": n1 + n2, "n1": n1, "n2": n2, "x1": x1, "x2": x2,
+                    "Ndot1_hat": estimate, "Ndot1_L": lower, "Ndot1_U": upper,
+                    "achieved": achieved,
+                })
+            if achieved:
+                print("Precision target reached.")
+                if checkpoint_file is not None:
+                    checkpoint_file.unlink(missing_ok=True)
+                return estimate, lower, upper, history
 
-        # ── Credible interval (line 12) ──────────────────────────────────
-        Ndot1_L, Ndot1_U = credible_interval(x1_total, n1_total, x2_total, n2_total, N1, N2, alpha)
+            target_ratio = optimal_lambda(x1, n1, x2, n2, N1, N2)
+            stratum = 1 if n1 / n2 < target_ratio else 2
 
-        # ── Report to user ───────────────────────────────────────────────
-        print()
-        print(f"  ┌─ Iteration {t} Results {'─'*35}")
-        print(f"  │  Total sample size     : n₁ = {n1_total:,}  n₂ = {n2_total:,}")
-        print(f"  │  Misclassifications    : x₁ = {x1_total:,}  x₂ = {x2_total:,}")
-        print(f"  │  Estimate N̂.₁          : {Ndot1_hat:,.1f}")
-        print(f"  │  {int((1-alpha)*100)}% credible interval : [{Ndot1_L:,.1f},  {Ndot1_U:,.1f}]")
+        if simulate is None:
+            label = prompt_sample(stratum)
+        else:
+            label = simulate(stratum)
+            if label not in (1, 2):
+                raise ValueError("The simulated reference class must be 1 or 2.")
+            print(f"Sampled mapped Class {stratum}. Reference class: {label}.")
 
-        # Precision bounds
-        prec_lo = Ndot1_hat / (1 + delta)
-        prec_hi = Ndot1_hat / (1 - delta)
-        print(f"  │  Precision target      : [{prec_lo:,.1f},  {prec_hi:,.1f}]")
-
-        achieved = Ndot1_L >= prec_lo and Ndot1_U <= prec_hi
-        print(f"  │  Target achieved?      : {'✓ YES — stopping.' if achieved else '✗ No — continuing.'}")
-        print(f"  └{'─'*50}")
-
-        history.append({
-            "iteration": t,
-            "n1": n1_total, "n2": n2_total,
-            "x1": x1_total, "x2": x2_total,
-            "Ndot1_hat": Ndot1_hat,
-            "Ndot1_L": Ndot1_L,
-            "Ndot1_U": Ndot1_U,
-            "achieved": achieved,
-        })        
-
-        # ── Stopping criterion (line 18) ──────────────────────────────────
-        if achieved:
-            break
-
-        # ── Optimal allocation for next batch (lines 13–17) ───────────────
-        lam = optimal_lambda(x1_total, n1_total, x2_total, n2_total, N1, N2)
-        n1_batch_raw = round(((n2_total + b) * lam - n1_total) / (1 + lam))
-        n1_batch = max(0, min(n1_batch_raw, b))
-        n2_batch = b - n1_batch
+        if stratum == 1:
+            n1 += 1
+            x1 += int(label != stratum)
+        else:
+            n2 += 1
+            x2 += int(label != stratum)
 
         if checkpoint_file is not None:
-            save_checkpoint(checkpoint_file, {
-                "n1_total": n1_total,
-                "n2_total": n2_total,
-                "x1_total": x1_total,
-                "x2_total": x2_total,
-                "t": t,
-                "n1_batch": n1_batch,
-                "n2_batch": n2_batch,
-                "history": history,
-            })
-
-
-
-    print()
-    print("══════════════════════════════════════════════════════════")
-    print(f"  FINAL ESTIMATE        : N̂.₁ = {Ndot1_hat:,.1f}")
-    print(f"  {int((1-alpha)*100)}% credible interval : [{Ndot1_L:,.1f},  {Ndot1_U:,.1f}]")
-    print(f"  Total sample size     : n₁ = {n1_total:,}  n₂ = {n2_total:,}  "
-          f"n = {n1_total+n2_total:,}")
-    print("══════════════════════════════════════════════════════════")
-
-    if checkpoint_file is not None:
-        checkpoint_file.unlink(missing_ok=True)
-
-    return Ndot1_hat, Ndot1_L, Ndot1_U, history
+            # Save the label before computing its interval so it survives interruption.
+            state = {"n1_total": n1, "n2_total": n2, "x1_total": x1, "x2_total": x2}
+            if record_history:
+                state["history"] = history
+            save_checkpoint(checkpoint_file, state)
 
 
 # ---------------------------------------------------------------------------
@@ -361,19 +262,17 @@ def estimate_area(N1, N2, delta, alpha, b, simulate=None, checkpoint_file=None, 
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
-            "Batch-based adaptive stratified sampling for rare-class area estimation.\n\n"
-            "The algorithm iteratively instructs you to label batches of units from\n"
-            "mapped Class 1 (rare/target class) and mapped Class 2 (background class),\n"
-            "collects your misclassification counts, and refines the area estimate until\n"
-            "the requested precision is achieved.\n"
+            "Sequential stratified sampling for rare-class area estimation.\n\n"
+            "Label one unit from each mapped class. The tool then selects one unit\n"
+            "at a time and updates the area estimate until it meets the precision target."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
             "  # Interactive mode:\n"
-            "  python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05 --batch 100\n\n"
+            "  python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05\n\n"
             "  # Simulation mode (random oracle, for testing):\n"
-            "  python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.1 --batch 100 "
+            "  python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.1 "
             "--simulate --true-p1 0.05 --true-p2 0.02\n"
         ),
     )
@@ -385,8 +284,6 @@ def parse_args():
                         help="Relative precision target δ  (default: 0.1).")
     parser.add_argument("--alpha", type=float, default=0.05,
                         help="Significance level α for the credible interval (default: 0.05).")
-    parser.add_argument("--batch", type=int, default=100,
-                        help="Batch size b — number of units to label per iteration (default: 100).")
 
     # Simulation / testing mode
     sim_group = parser.add_argument_group("simulation / testing (non-interactive)")
@@ -415,11 +312,7 @@ def main():
     if not (0 < args.alpha < 1):
         print("Error: alpha must be in (0, 1).", file=sys.stderr)
         sys.exit(1)
-    if args.batch < 1:
-        print("Error: batch size must be at least 1.", file=sys.stderr)
-        sys.exit(1)
 
-    simulate_fn = None
     if args.simulate:
         if not (0 <= args.true_p1 <= 1):
             print("Error: true-p1 must be in [0, 1].", file=sys.stderr)
@@ -428,41 +321,43 @@ def main():
             print("Error: true-p2 must be in [0, 1].", file=sys.stderr)
             sys.exit(1)
 
-        rng = np.random.default_rng(args.seed)
-        p1_true = args.true_p1
-        p2_true = args.true_p2
-        def simulate_fn(n1_b, n2_b):
-            x1 = int(rng.binomial(n1_b, p1_true))
-            x2 = int(rng.binomial(n2_b, p2_true))
-            return x1, x2
-
-        print(f"\n[Simulation mode]  true p₁ = {p1_true}, true p₂ = {p2_true}, seed = {args.seed}")
-        true_area = (1 - p1_true) * args.N1 + p2_true * args.N2
-        print(f"[Simulation mode]  True N.₁ = {true_area:,.1f}")
-
     try:
         checkpoint_file = checkpoint_path(
             N1=args.N1,
             N2=args.N2,
             delta=args.delta,
             alpha=args.alpha,
-            b=args.batch,
             simulate=args.simulate,
             true_p1=args.true_p1 if args.simulate else None,
             true_p2=args.true_p2 if args.simulate else None,
             seed=args.seed if args.simulate else None,
         )
         resume_state = maybe_resume_checkpoint(checkpoint_file)
-    
+        simulate_fn = None
+        if args.simulate:
+            generator = np.random.PCG64(args.seed)
+            if resume_state is not None:
+                # Each reference label consumes exactly one uniform draw from PCG64.
+                generator.advance(resume_state["n1_total"] + resume_state["n2_total"])
+            rng = np.random.Generator(generator)
+
+            def simulate_fn(stratum):
+                error_rate = args.true_p1 if stratum == 1 else args.true_p2
+                return 3 - stratum if rng.random() < error_rate else stratum
+
+            print(f"[Simulation mode] True p₁ = {args.true_p1}, p₂ = {args.true_p2}, seed = {args.seed}")
+            true_area = (1 - args.true_p1) * args.N1 + args.true_p2 * args.N2
+            print(f"[Simulation mode] True Class 1 area = {true_area:,.1f}")
+
         estimate_area(
             N1=args.N1,
             N2=args.N2,
             delta=args.delta,
             alpha=args.alpha,
-            b=args.batch,
             simulate=simulate_fn,
             checkpoint_file=checkpoint_file,
             resume_state=resume_state,
+            record_history=False,
         )
     except KeyboardInterrupt:
         print("\n\nInterrupted by user.")
