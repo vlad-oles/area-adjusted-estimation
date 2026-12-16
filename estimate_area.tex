@@ -1,0 +1,54 @@
+\documentclass{article}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{setspace}
+
+\title{Luigi sample size pseudocode}
+\author{vladyslav.oles}
+\date{November 2025}
+
+\begin{document}
+\begin{algorithm}
+\caption{Sequential adaptive stratified sampling procedure}\label{alg:cap}
+{\setstretch{1.25}%
+\begin{algorithmic}[1]
+\Function{EstimateArea}{$N_{1\bullet}$, $N_{2\bullet}$, $\delta$, $\alpha$}
+    \State $y \gets \Call{Sample}{1}$ \Comment{sample one unit from stratum 1}
+    \State $n_1, n_2 \gets 1,\; 0$
+    \State $x_1, x_2 \gets \mathbf{1}\{y \ne 1\},\; 0$
+    \State $i \gets 2$ \Comment{sample stratum 2 in the second iteration}
+    \Repeat
+        \State $y \gets \Call{Sample}{i}$ \Comment{sample one unit from stratum $i$}
+        \State $n_i \gets n_i + 1$
+        \State $x_i \gets x_i + \mathbf{1}\{y \ne i\}$ \Comment{count misclassified units}
+
+        \State $\hat{N}_{\bullet 1} \gets
+            \left(1 - \frac{x_1}{n_1}\right)N_{1\bullet}
+            + \frac{x_2}{n_2}N_{2\bullet}$ \Comment{area-adjusted MLE}
+        \State $N^L_{\bullet 1}, N^U_{\bullet 1} \gets
+            F^{-1}_{N_{\bullet 1}\mid x_1,x_2,n_1,n_2}(\frac{\alpha}{2}),\;
+            F^{-1}_{N_{\bullet 1}\mid x_1,x_2,n_1,n_2}(1-\frac{\alpha}{2})$
+
+        \State $\tilde{p}_1, \tilde{p}_2 \gets
+            \frac{x_1 + \nicefrac{1}{2}}{n_1 + 1},\;
+            \frac{x_2 + \nicefrac{1}{2}}{n_2 + 1}$ \Comment{posterior means}
+        \State $\tilde{\lambda}_{\text{opt}} \gets
+            \dfrac{N_{1\bullet}\sqrt{\tilde{p}_1(1-\tilde{p}_1)}}
+                  {N_{2\bullet}\sqrt{\tilde{p}_2(1-\tilde{p}_2)}}$
+            \Comment{optimal allocation ratio}
+        \If{$\frac{n_1}{n_2} < \tilde{\lambda}_{\text{opt}}$}
+            \Comment{select next stratum to sample}
+            \State $i \gets 1$
+        \Else
+            \State $i \gets 2$
+        \EndIf
+    \Until{$\left[N^L_{\bullet 1}, N^U_{\bullet 1}\right] \subseteq
+        \left[\frac{\hat{N}_{\bullet 1}}{1+\delta},
+              \frac{\hat{N}_{\bullet 1}}{1-\delta}\right]$}
+    \State \Return $\hat{N}_{\bullet 1}$
+\EndFunction
+\end{algorithmic}}
+\end{algorithm}
+\end{document}
