@@ -19,15 +19,19 @@ where $x_1, x_2$ are misclassification counts from samples of size $n_1, n_2$ dr
 3. Otherwise, the tool selects the stratum for the next unit. It selects mapped Class 1 when the current sample-size ratio $n_1/n_2$ is below the target ratio calculated from the mapped areas and posterior mean misclassification rates. It selects mapped Class 2 otherwise, including ties.
 4. After each additional reference label, the tool updates the estimate and credible interval and checks the stopping criterion again.
 
-## Requirements
+## Requirements and installation
 
-The command-line tool requires NumPy and SciPy. The paper notebooks were tested with Python 3.12. Install their dependencies from the repository root:
+The command-line tool needs only Python, NumPy and SciPy. No special hardware is required.
+
+We tested the tool and notebooks on Windows 11 with Python 3.12.7. Install the dependencies from the repository root.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-Generating new simulations additionally requires MPI and `mpi4py`.
+A clean install took **about 2 minutes**, including downloads.
+
+Only `simulations/simulate.py` requires MPI and `mpi4py`. We verified the import with Microsoft MPI 10.1 and `mpi4py` 4.1.2.
 
 ## Reproducing the paper
 
@@ -50,7 +54,9 @@ The historical simulation-generating revision and seed scheme have not yet been 
 
 ## Usage examples
 
-### Work mode
+### Using your own map
+
+Set `--N1` and `--N2` to your map's Class 1 and Class 2 unit counts, respectively.
 
 ```bash
 python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05
@@ -58,15 +64,15 @@ python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05
 
 Press `Ctrl+C` to pause. To resume, run the same command and accept the checkpoint prompt.
 
-### Simulation mode
+### Demo with simulated data
 
-For testing, a random oracle can play the role of the human labeller:
+The demo generates its own labels and took **22–26 seconds** on the test desktop.
 
 ```bash
 python estimate_area.py --N1 5000 --N2 95000 --delta 0.1 --alpha 0.05 --simulate --true-p1 0.1 --true-p2 0.05
 ```
 
-With the default seed of 666, the final observation produces this output.
+**Expected output with the default seed of 666**
 
 ```text
 After 2,428 observations (n₁ = 161, n₂ = 2,267):
@@ -124,4 +130,6 @@ Resume from saved state? [y/n]:
 
 When the algorithm reaches the final estimate and exits normally, the checkpoint file is automatically deleted.
 
+## Code and license
 
+The [source code](https://github.com/vlad-oles/area-adjusted-estimation) is available under the [MIT License](LICENSE).
