@@ -2,7 +2,7 @@
 
 Code and simulation summaries for reproducing the paper below, plus a command-line tool for adaptive stratified sampling of binary maps:
 
-> Oles V, Boschetti L, Roy DP, Dykhovychnyi O, Tubiello F, Mollicone D "*Accounting for needles amongst the earth observation haystacks: accurate area estimation of rare classes*"
+> Oles V, Boschetti L, Roy DP, Dykhovychnyi O, Tubiello F, Mollicone D "*Accounting for needles in the Earth observation haystack: accurate area estimation of rare classes*"
 
 The algorithm uses reference labels from the two mapped classes to account for map misclassification when estimating the area of Class 1.
 
